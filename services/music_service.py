@@ -2,113 +2,180 @@
 import os
 import json
 import time
+import socketserver
 import threading
 
 from jnius import autoclass
 
+MediaPlayer = autoclass("android.media.MediaPlayer")
+AudioManager = autoclass("android.media.AudioManager")
 
-PythonService = autoclass(
-    'org.kivy.android.PythonService'
-)
+HOST = "127.0.0.1"
+PORT = 8765
 
-MediaPlayer = autoclass(
-    'android.media.MediaPlayer'
-)
-
-AudioManager = autoclass(
-    'android.media.AudioManager'
-)
-
-Environment = autoclass(
-    'android.os.Environment'
-)
 
 class MusicService:
-
     def __init__(self):
         self.player = None
-        self.current_file = None
-        self.playing = False
+        self.current_file = ""
         self.lock = threading.RLock()
 
     def stop(self):
         with self.lock:
             if self.player:
                 try:
-                    self.player.stop()
+                    if self.player.isPlaying():
+                        self.player.stop()
+                except Exception:
+                    pass
+                try:
                     self.player.release()
                 except Exception:
                     pass
 
             self.player = None
-            self.playing = False
+            self.current_file = ""
 
     def play(self, filepath):
-
-        if not filepath:
-            return False
-
-        if not os.path.isfile(filepath):
+        if not filepath or not os.path.isfile(filepath):
             return False
 
         with self.lock:
             self.stop()
-
             try:
-                self.player = MediaPlayer()
-                self.player.setAudioStreamType(
+                player = MediaPlayer()
+                player.setAudioStreamType(
                     AudioManager.STREAM_MUSIC
                 )
-                self.player.setDataSource(filepath)
-                self.player.prepare()
-                self.player.start()
+                player.setDataSource(filepath)
+                player.prepare()
+                player.start()
 
+                self.player = player
                 self.current_file = filepath
-                self.playing = True
-
                 return True
 
             except Exception as error:
-                print("Playback error:", error)
+                print("Service playback error:", error)
                 self.stop()
                 return False
 
     def pause(self):
         with self.lock:
-            if self.player and self.playing:
+            if self.player and self.player.isPlaying():
                 self.player.pause()
-                self.playing = False
 
     def resume(self):
         with self.lock:
-            if self.player and not self.playing:
-                self.player.start()
-                self.playing = True
+            if self.player:
+                try:
+                    if not self.player.isPlaying():
+                        self.player.start()
+                except Exception as error:
+                    print("Resume error:", error)
 
     def seek(self, position):
         with self.lock:
             if self.player:
-                self.player.seekTo(int(position))
+                try:
+                    self.player.seekTo(
+                        max(0, int(float(position) * 1000))
+                    )
+                except Exception as error:
+                    print("Seek error:", error)
 
-    def is_playing(self):
+    def status(self):
         with self.lock:
+            if not self.player:
+                return {
+                    "loaded": False,
+                    "playing": False,
+                    "position": 0,
+                    "duration": 0
+                }
+
             try:
-                return (
-                    self.player is not None
-                    and self.player.isPlaying()
-                )
+                return {
+                    "loaded": True,
+                    "playing": bool(self.player.isPlaying()),
+                    "position": self.player.getCurrentPosition() / 1000,
+                    "duration": self.player.getDuration() / 1000,
+                    "path": self.current_file
+                }
             except Exception:
-                return False
+                return {
+                    "loaded": False,
+                    "playing": False,
+                    "position": 0,
+                    "duration": 0
+                }
+
+
+music = MusicService()
+
+
+class CommandHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            raw = self.request.recv(65536)
+            command = json.loads(raw.decode("utf-8"))
+
+            action = command.get("action", "")
+            result = {"ok": False}
+
+            if action == "play":
+                result["ok"] = music.play(
+                    command.get("path", "")
+                )
+
+            elif action == "pause":
+                music.pause()
+                result["ok"] = True
+
+            elif action == "resume":
+                music.resume()
+                result["ok"] = True
+
+            elif action == "seek":
+                music.seek(command.get("position", 0))
+                result["ok"] = True
+
+            elif action == "stop":
+                music.stop()
+                result["ok"] = True
+
+            elif action == "status":
+                result = music.status()
+
+            self.request.sendall(
+                json.dumps(result).encode("utf-8")
+            )
+
+        except Exception as error:
+            print("Command error:", error)
+
+
+class MusicServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 def main():
+    print("TUNOVA BACKGROUND SERVICE STARTING")
 
-    service = MusicService()
+    try:
+        server = MusicServer(
+            (HOST, PORT),
+            CommandHandler
+        )
+        print("TUNOVA SERVICE READY")
+        server.serve_forever()
 
-    print("TUNOVA BACKGROUND SERVICE STARTED")
+    except Exception as error:
+        print("Service startup error:", error)
 
-    while True:
-        time.sleep(1)
+    finally:
+        music.stop()
 
 
 if __name__ == "__main__":
