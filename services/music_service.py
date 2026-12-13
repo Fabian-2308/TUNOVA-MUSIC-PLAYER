@@ -1,7 +1,6 @@
 
 import os
 import json
-import time
 import socketserver
 import threading
 
@@ -28,6 +27,7 @@ class MusicService:
                         self.player.stop()
                 except Exception:
                     pass
+
                 try:
                     self.player.release()
                 except Exception:
@@ -42,6 +42,7 @@ class MusicService:
 
         with self.lock:
             self.stop()
+
             try:
                 player = MediaPlayer()
                 player.setAudioStreamType(
@@ -56,7 +57,7 @@ class MusicService:
                 return True
 
             except Exception as error:
-                print("Service playback error:", error)
+                print("Playback error:", error)
                 self.stop()
                 return False
 
@@ -114,42 +115,49 @@ class MusicService:
 music = MusicService()
 
 
-class CommandHandler(socketserver.BaseRequestHandler):
+class CommandHandler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
-            raw = self.request.recv(65536)
-            command = json.loads(raw.decode("utf-8"))
+            raw = self.rfile.readline(65536)
 
+            if not raw:
+                return
+
+            command = json.loads(raw.decode("utf-8"))
             action = command.get("action", "")
-            result = {"ok": False}
 
             if action == "play":
-                result["ok"] = music.play(
-                    command.get("path", "")
-                )
+                result = {"ok": music.play(command.get("path", ""))}
 
             elif action == "pause":
                 music.pause()
-                result["ok"] = True
+                result = {"ok": True}
 
             elif action == "resume":
                 music.resume()
-                result["ok"] = True
+                result = {"ok": True}
 
             elif action == "seek":
                 music.seek(command.get("position", 0))
-                result["ok"] = True
+                result = {"ok": True}
 
             elif action == "stop":
                 music.stop()
-                result["ok"] = True
+                result = {"ok": True}
 
             elif action == "status":
                 result = music.status()
 
-            self.request.sendall(
-                json.dumps(result).encode("utf-8")
+            else:
+                result = {
+                    "ok": False,
+                    "error": "Unknown command"
+                }
+
+            self.wfile.write(
+                (json.dumps(result) + "\n").encode("utf-8")
             )
+            self.wfile.flush()
 
         except Exception as error:
             print("Command error:", error)
@@ -164,12 +172,9 @@ def main():
     print("TUNOVA BACKGROUND SERVICE STARTING")
 
     try:
-        server = MusicServer(
-            (HOST, PORT),
-            CommandHandler
-        )
-        print("TUNOVA SERVICE READY")
-        server.serve_forever()
+        with MusicServer((HOST, PORT), CommandHandler) as server:
+            print("TUNOVA SERVICE READY")
+            server.serve_forever()
 
     except Exception as error:
         print("Service startup error:", error)
