@@ -4,6 +4,7 @@ import time
 import hashlib
 import threading
 import random
+import socket
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -362,6 +363,170 @@ class AudioEngine:
 
 
 # ============================================================
+# ANDROID BACKGROUND AUDIO SERVICE CLIENT
+# Uses services/music_service.py in the separate Android process.
+# AudioEngine above remains the fallback for Pydroid/non-APK runs.
+# ============================================================
+
+class BackgroundAudioEngine:
+    HOST = "127.0.0.1"
+    PORT = 8765
+
+    def __init__(self):
+        self._loaded = False
+        self._playing = False
+        self._position = 0.0
+        self._duration = 0.0
+        self._path = ""
+        self._lock = threading.RLock()
+        self._running = True
+        self.started = False
+
+        if not JNIUS_AVAILABLE:
+            return
+
+        try:
+            Service = autoclass("org.fabtech.tunova.ServiceMusicservice")
+            Activity = autoclass("org.kivy.android.PythonActivity")
+            Service.start(Activity.mActivity, "")
+            self.started = True
+            self._poll_thread = threading.Thread(
+                target=self._poll_status, daemon=True
+            )
+            self._poll_thread.start()
+        except Exception as error:
+            print("Background service start failed:", error)
+            self.started = False
+
+    @property
+    def loaded(self):
+        with self._lock:
+            return self._loaded
+
+    def _request(self, action, **values):
+        payload = {"action": action}
+        payload.update(values)
+        raw = (json.dumps(payload) + "\n").encode("utf-8")
+        with socket.create_connection(
+            (self.HOST, self.PORT), timeout=2.0
+        ) as connection:
+            connection.settimeout(20.0 if action == "play" else 2.0)
+            connection.sendall(raw)
+            response = b""
+            while not response.endswith(b"\n"):
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                response += chunk
+        if not response:
+            raise RuntimeError("Background service returned no response")
+        return json.loads(response.decode("utf-8"))
+
+    def _wait_for_service(self, seconds=8.0):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                self._request("status")
+                return True
+            except Exception:
+                time.sleep(0.25)
+        return False
+
+    def _poll_status(self):
+        while self._running:
+            try:
+                status = self._request("status")
+                with self._lock:
+                    self._loaded = bool(status.get("loaded", False))
+                    self._playing = bool(status.get("playing", False))
+                    self._position = float(status.get("position", 0) or 0)
+                    self._duration = float(status.get("duration", 0) or 0)
+                    self._path = status.get("path", "") or ""
+            except Exception:
+                # Keep the last known state; retry on the next poll.
+                pass
+            time.sleep(0.4)
+
+    def load_and_play(self, path):
+        if not self.started or not os.path.isfile(path):
+            return False
+        if not self._wait_for_service():
+            print("Background audio service did not become ready.")
+            return False
+        try:
+            result = self._request("play", path=path)
+            ok = bool(result.get("ok", False))
+            if ok:
+                with self._lock:
+                    self._loaded = True
+                    self._playing = True
+                    self._position = 0.0
+                    self._path = path
+            return ok
+        except Exception as error:
+            print("Background play command failed:", error)
+            return False
+
+    def get_position(self):
+        with self._lock:
+            return self._position
+
+    def get_duration(self):
+        with self._lock:
+            return self._duration
+
+    def is_playing(self):
+        with self._lock:
+            return self._playing
+
+    def pause(self):
+        try:
+            self._request("pause")
+            with self._lock:
+                self._playing = False
+        except Exception as error:
+            print("Background pause failed:", error)
+
+    def resume(self, position=None):
+        try:
+            if position is not None:
+                self.seek(position)
+            self._request("resume")
+            with self._lock:
+                self._playing = True
+            return True
+        except Exception as error:
+            print("Background resume failed:", error)
+            return False
+
+    def seek(self, position):
+        try:
+            self._request("seek", position=max(0.0, float(position)))
+            with self._lock:
+                self._position = max(0.0, float(position))
+        except Exception as error:
+            print("Background seek failed:", error)
+
+    def stop(self):
+        if not self.started:
+            return
+        try:
+            self._request("stop")
+        except Exception as error:
+            print("Background stop failed:", error)
+        with self._lock:
+            self._loaded = False
+            self._playing = False
+            self._position = 0.0
+            self._duration = 0.0
+            self._path = ""
+
+    def shutdown_client(self):
+        self._running = False
+
+
+
+# ============================================================
 # MAIN APPLICATION
 # ============================================================
 
@@ -369,7 +534,13 @@ class TunovaMusicPlayer(App):
     def build(self):
         self.title = "TUNOVA MUSIC PLAYER"
         self.songs = []
-        self.audio = AudioEngine()
+        background_audio = BackgroundAudioEngine()
+        if background_audio.started:
+            self.audio = background_audio
+            print("TUNOVA background audio service selected.")
+        else:
+            self.audio = AudioEngine()
+            print("TUNOVA using normal audio engine fallback.")
         self.current_index = -1
 
         self.favorites = []
