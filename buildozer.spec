@@ -20,6 +20,7 @@ services = musicservice:services/music_service.py:foreground:sticky:foregroundSe
 android.api = 35
 android.minapi = 23
 android.archs = arm64-v8a
+android.accept_sdk_license = True
 
 android.permissions = READ_EXTERNAL_STORAGE,READ_MEDIA_AUDIO,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PLAYBACK
 
