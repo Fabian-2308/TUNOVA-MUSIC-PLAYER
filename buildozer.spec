@@ -21,6 +21,7 @@ android.api = 35
 android.minapi = 24
 android.archs = arm64-v8a
 android.accept_sdk_license = True
+p4a.branch = develop
 
 android.permissions = READ_EXTERNAL_STORAGE,READ_MEDIA_AUDIO,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PLAYBACK
 
