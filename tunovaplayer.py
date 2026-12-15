@@ -205,6 +205,7 @@ class CircularArtwork(Widget):
 # ============================================================
 
 class AudioEngine:
+    """In-process Android MediaPlayer with Kivy fallback."""
     def __init__(self):
         self.native = False
         self.player = None
@@ -212,46 +213,50 @@ class AudioEngine:
         self.duration = 0.0
         self.paused = False
         self.loaded = False
+        self.last_error = ""
 
         if JNIUS_AVAILABLE:
             try:
                 self.MediaPlayer = autoclass("android.media.MediaPlayer")
                 self.native = True
             except Exception as error:
+                self.last_error = str(error)
                 print("Android MediaPlayer unavailable:", error)
-                self.native = False
 
     def load_and_play(self, path):
         self.stop()
+        self.last_error = ""
+        if not path or not os.path.isfile(path):
+            self.last_error = "Audio file does not exist or is not readable."
+            return False
 
         if self.native:
+            player = None
             try:
                 player = self.MediaPlayer()
-                player.setDataSource(path)
                 player.setAudioStreamType(3)  # STREAM_MUSIC
+                player.setDataSource(path)
                 player.prepare()
                 player.start()
-
                 self.player = player
-                self.duration = max(
-                    0.0, player.getDuration() / 1000.0
-                )
+                self.duration = max(0.0, player.getDuration() / 1000.0)
                 self.paused = False
                 self.loaded = True
                 return True
             except Exception as error:
-                print("Native Android playback error:", error)
-                try:
-                    if self.player:
-                        self.player.release()
-                except Exception:
-                    pass
+                self.last_error = "Android MediaPlayer: " + str(error)
+                print(self.last_error)
+                if player is not None:
+                    try:
+                        player.release()
+                    except Exception:
+                        pass
                 self.player = None
 
-        # Fallback for non-Android or if native player failed.
         try:
             sound = SoundLoader.load(path)
             if sound is None:
+                self.last_error += " | Kivy SoundLoader could not decode this file."
                 return False
             sound.play()
             self.sound = sound
@@ -260,6 +265,7 @@ class AudioEngine:
             self.loaded = True
             return True
         except Exception as error:
+            self.last_error += " | Kivy audio: " + str(error)
             print("Kivy audio playback error:", error)
             return False
 
@@ -346,10 +352,14 @@ class AudioEngine:
         try:
             if self.native and self.player:
                 try:
-                    self.player.stop()
+                    if self.player.isPlaying():
+                        self.player.stop()
                 except Exception:
                     pass
-                self.player.release()
+                try:
+                    self.player.release()
+                except Exception:
+                    pass
             elif self.sound:
                 self.sound.stop()
         except Exception as error:
@@ -381,6 +391,7 @@ class BackgroundAudioEngine:
         self._lock = threading.RLock()
         self._running = True
         self.started = False
+        self.last_error = ""
 
         if not JNIUS_AVAILABLE:
             return
@@ -395,6 +406,7 @@ class BackgroundAudioEngine:
             )
             self._poll_thread.start()
         except Exception as error:
+            self.last_error = str(error)
             print("Background service start failed:", error)
             self.started = False
 
@@ -456,6 +468,9 @@ class BackgroundAudioEngine:
         try:
             result = self._request("play", path=path)
             ok = bool(result.get("ok", False))
+            if not ok:
+                self.last_error = result.get("error", "Background service could not play the file.")
+                print("Background service playback error:", self.last_error)
             if ok:
                 with self._lock:
                     self._loaded = True
@@ -464,6 +479,7 @@ class BackgroundAudioEngine:
                     self._path = path
             return ok
         except Exception as error:
+            self.last_error = str(error)
             print("Background play command failed:", error)
             return False
 
@@ -527,6 +543,91 @@ class BackgroundAudioEngine:
 
 
 # ============================================================
+# HYBRID AUDIO ENGINE
+# Uses foreground service when it is ready; otherwise falls back
+# to the in-process Android MediaPlayer/Kivy engine.
+# ============================================================
+
+class HybridAudioEngine:
+    def __init__(self):
+        self.background = BackgroundAudioEngine()
+        self.fallback = AudioEngine()
+        self.active = None
+        self.last_error = ""
+
+    @property
+    def loaded(self):
+        return bool(self.active is not None and self.active.loaded)
+
+    def load_and_play(self, path):
+        self.stop()
+        self.last_error = ""
+
+        if self.background.started:
+            try:
+                if self.background.load_and_play(path):
+                    self.active = self.background
+                    print("TUNOVA: foreground-service playback active.")
+                    return True
+                self.last_error = self.background.last_error
+            except Exception as error:
+                self.last_error = "Background playback: " + str(error)
+                print(self.last_error)
+
+        try:
+            if self.fallback.load_and_play(path):
+                self.active = self.fallback
+                print("TUNOVA: normal MediaPlayer fallback active.")
+                return True
+            if self.fallback.last_error:
+                self.last_error += " | " + self.fallback.last_error
+        except Exception as error:
+            self.last_error += " | Fallback playback: " + str(error)
+            print("TUNOVA fallback error:", error)
+
+        if not self.last_error:
+            self.last_error = "Both playback engines failed to open this file."
+        return False
+
+    def get_position(self):
+        return self.active.get_position() if self.active else 0.0
+
+    def get_duration(self):
+        return self.active.get_duration() if self.active else 0.0
+
+    def is_playing(self):
+        return self.active.is_playing() if self.active else False
+
+    def pause(self):
+        if self.active:
+            self.active.pause()
+
+    def resume(self, position=None):
+        return self.active.resume(position) if self.active else False
+
+    def seek(self, position):
+        if self.active:
+            self.active.seek(position)
+
+    def stop(self):
+        try:
+            self.background.stop()
+        except Exception as error:
+            print("Background stop error:", error)
+        try:
+            self.fallback.stop()
+        except Exception as error:
+            print("Fallback stop error:", error)
+        self.active = None
+
+    def shutdown(self):
+        try:
+            self.background.shutdown_client()
+        except Exception:
+            pass
+
+
+# ============================================================
 # MAIN APPLICATION
 # ============================================================
 
@@ -534,13 +635,8 @@ class TunovaMusicPlayer(App):
     def build(self):
         self.title = "TUNOVA MUSIC PLAYER"
         self.songs = []
-        background_audio = BackgroundAudioEngine()
-        if background_audio.started:
-            self.audio = background_audio
-            print("TUNOVA background audio service selected.")
-        else:
-            self.audio = AudioEngine()
-            print("TUNOVA using normal audio engine fallback.")
+        self.audio = HybridAudioEngine()
+        print("TUNOVA hybrid audio engine initialized.")
         self.current_index = -1
 
         self.favorites = []
@@ -793,10 +889,12 @@ class TunovaMusicPlayer(App):
 
         success = self.audio.load_and_play(song["path"])
         if not success:
-            self.library.status.text = (
-                "Unable to play this format. Try an MP3 or M4A file."
+            self.library.status.text = "Playback failed. Check the file or player."
+            self.last_error = (
+                str(getattr(self.audio, "last_error", "Playback failed."))
+                + "\nFile: " + song["path"]
             )
-            self.last_error = "Audio engine could not open: " + song["path"]
+            print("TUNOVA PLAYBACK FAILURE:")
             print(self.last_error)
             return
 
