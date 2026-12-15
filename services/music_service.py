@@ -17,14 +17,14 @@ class MusicService:
     def __init__(self):
         self.player = None
         self.current_file = ""
+        self.last_error = ""
         self.lock = threading.RLock()
 
     def stop(self):
         with self.lock:
-            if self.player:
+            if self.player is not None:
                 try:
-                    if self.player.isPlaying():
-                        self.player.stop()
+                    self.player.stop()
                 except Exception:
                     pass
 
@@ -37,7 +37,12 @@ class MusicService:
             self.current_file = ""
 
     def play(self, filepath):
-        if not filepath or not os.path.isfile(filepath):
+        if not filepath:
+            self.last_error = "No file path received."
+            return False
+
+        if not os.path.isfile(filepath):
+            self.last_error = "Audio file does not exist or cannot be accessed."
             return False
 
         with self.lock:
@@ -45,45 +50,61 @@ class MusicService:
 
             try:
                 player = MediaPlayer()
+
                 player.setAudioStreamType(
                     AudioManager.STREAM_MUSIC
                 )
+
                 player.setDataSource(filepath)
                 player.prepare()
                 player.start()
 
                 self.player = player
                 self.current_file = filepath
+                self.last_error = ""
+
                 return True
 
             except Exception as error:
-                print("Playback error:", error)
-                self.stop()
+                self.last_error = str(error)
+                print("TUNOVA PLAYBACK ERROR:", self.last_error)
+
+                try:
+                    player.release()
+                except Exception:
+                    pass
+
+                self.player = None
+                self.current_file = ""
+
                 return False
 
     def pause(self):
         with self.lock:
-            if self.player and self.player.isPlaying():
-                self.player.pause()
+            try:
+                if self.player and self.player.isPlaying():
+                    self.player.pause()
+            except Exception as error:
+                self.last_error = str(error)
 
     def resume(self):
         with self.lock:
-            if self.player:
-                try:
-                    if not self.player.isPlaying():
-                        self.player.start()
-                except Exception as error:
-                    print("Resume error:", error)
+            try:
+                if self.player and not self.player.isPlaying():
+                    self.player.start()
+            except Exception as error:
+                self.last_error = str(error)
 
     def seek(self, position):
         with self.lock:
-            if self.player:
-                try:
-                    self.player.seekTo(
-                        max(0, int(float(position) * 1000))
+            try:
+                if self.player:
+                    milliseconds = max(
+                        0, int(float(position) * 1000)
                     )
-                except Exception as error:
-                    print("Seek error:", error)
+                    self.player.seekTo(milliseconds)
+            except Exception as error:
+                self.last_error = str(error)
 
     def status(self):
         with self.lock:
@@ -92,7 +113,8 @@ class MusicService:
                     "loaded": False,
                     "playing": False,
                     "position": 0,
-                    "duration": 0
+                    "duration": 0,
+                    "error": self.last_error
                 }
 
             try:
@@ -101,14 +123,19 @@ class MusicService:
                     "playing": bool(self.player.isPlaying()),
                     "position": self.player.getCurrentPosition() / 1000,
                     "duration": self.player.getDuration() / 1000,
-                    "path": self.current_file
+                    "path": self.current_file,
+                    "error": self.last_error
                 }
-            except Exception:
+
+            except Exception as error:
+                self.last_error = str(error)
+
                 return {
                     "loaded": False,
                     "playing": False,
                     "position": 0,
-                    "duration": 0
+                    "duration": 0,
+                    "error": self.last_error
                 }
 
 
@@ -127,7 +154,12 @@ class CommandHandler(socketserver.StreamRequestHandler):
             action = command.get("action", "")
 
             if action == "play":
-                result = {"ok": music.play(command.get("path", ""))}
+                success = music.play(command.get("path", ""))
+
+                result = {
+                    "ok": success,
+                    "error": music.last_error
+                }
 
             elif action == "pause":
                 music.pause()
@@ -160,7 +192,7 @@ class CommandHandler(socketserver.StreamRequestHandler):
             self.wfile.flush()
 
         except Exception as error:
-            print("Command error:", error)
+            print("TUNOVA COMMAND ERROR:", error)
 
 
 class MusicServer(socketserver.ThreadingTCPServer):
@@ -177,7 +209,7 @@ def main():
             server.serve_forever()
 
     except Exception as error:
-        print("Service startup error:", error)
+        print("TUNOVA SERVICE STARTUP ERROR:", error)
 
     finally:
         music.stop()
