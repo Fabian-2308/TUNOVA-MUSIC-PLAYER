@@ -3,25 +3,74 @@ import os
 import json
 import socketserver
 import threading
+import queue
 
 from jnius import autoclass
 
 MediaPlayer = autoclass("android.media.MediaPlayer")
 AudioManager = autoclass("android.media.AudioManager")
+PythonService = autoclass("org.kivy.android.PythonService")
+TunovaMediaSession = autoclass(
+    "org.fabtech.tunova.TunovaMediaSession"
+)
 
 HOST = "127.0.0.1"
 PORT = 8765
 
+events = queue.Queue()
+
 
 class MusicService:
+
     def __init__(self):
         self.player = None
         self.current_file = ""
         self.last_error = ""
+
+        self.title = "Tunova Music Player"
+        self.artist = "Unknown Artist"
+        self.album = "Tunova"
+        self.cover = ""
+
         self.lock = threading.RLock()
+
+    def update_android_state(self):
+        try:
+            playing = bool(
+                self.player and self.player.isPlaying()
+            )
+
+            position = 0
+            duration = 0
+
+            if self.player:
+                position = self.player.getCurrentPosition()
+                duration = self.player.getDuration()
+
+            TunovaMediaSession.updateState(
+                playing,
+                max(0, int(position)),
+                max(0, int(duration))
+            )
+
+        except Exception as error:
+            print("TUNOVA MEDIA STATE ERROR:", error)
+
+    def update_metadata(self):
+        try:
+            TunovaMediaSession.updateMetadataWithArtwork(
+                self.title or "Unknown Title",
+                self.artist or "Unknown Artist",
+                self.album or "Tunova",
+                self.cover or ""
+            )
+
+        except Exception as error:
+            print("TUNOVA METADATA ERROR:", error)
 
     def stop(self):
         with self.lock:
+
             if self.player is not None:
                 try:
                     self.player.stop()
@@ -36,19 +85,44 @@ class MusicService:
             self.player = None
             self.current_file = ""
 
-    def play(self, filepath):
-        if not filepath:
-            self.last_error = "No file path received."
-            return False
+            self.update_android_state()
 
-        if not os.path.isfile(filepath):
-            self.last_error = "Audio file does not exist or cannot be accessed."
+    def play(self, filepath, metadata=None):
+
+        if not filepath or not os.path.isfile(filepath):
+            self.last_error = (
+                "Audio file does not exist or cannot be accessed."
+            )
             return False
 
         with self.lock:
+
             self.stop()
 
+            player = None
+
             try:
+                metadata = metadata or {}
+
+                self.title = (
+                    metadata.get("title")
+                    or os.path.splitext(
+                        os.path.basename(filepath)
+                    )[0]
+                )
+
+                self.artist = (
+                    metadata.get("artist")
+                    or "Unknown Artist"
+                )
+
+                self.album = (
+                    metadata.get("album")
+                    or "Tunova"
+                )
+
+                self.cover = metadata.get("cover") or ""
+
                 player = MediaPlayer()
 
                 player.setAudioStreamType(
@@ -63,16 +137,25 @@ class MusicService:
                 self.current_file = filepath
                 self.last_error = ""
 
+                self.update_metadata()
+                self.update_android_state()
+
                 return True
 
             except Exception as error:
-                self.last_error = str(error)
-                print("TUNOVA PLAYBACK ERROR:", self.last_error)
 
-                try:
-                    player.release()
-                except Exception:
-                    pass
+                self.last_error = str(error)
+
+                print(
+                    "TUNOVA PLAYBACK ERROR:",
+                    self.last_error
+                )
+
+                if player is not None:
+                    try:
+                        player.release()
+                    except Exception:
+                        pass
 
                 self.player = None
                 self.current_file = ""
@@ -80,54 +163,82 @@ class MusicService:
                 return False
 
     def pause(self):
+
         with self.lock:
             try:
                 if self.player and self.player.isPlaying():
                     self.player.pause()
+
+                self.update_android_state()
+
             except Exception as error:
                 self.last_error = str(error)
 
     def resume(self):
+
         with self.lock:
             try:
                 if self.player and not self.player.isPlaying():
                     self.player.start()
+
+                self.update_android_state()
+
             except Exception as error:
                 self.last_error = str(error)
 
     def seek(self, position):
+
         with self.lock:
             try:
                 if self.player:
                     milliseconds = max(
-                        0, int(float(position) * 1000)
+                        0,
+                        int(float(position) * 1000)
                     )
+
                     self.player.seekTo(milliseconds)
+
+                self.update_android_state()
+
             except Exception as error:
                 self.last_error = str(error)
 
     def status(self):
+
         with self.lock:
+
             if not self.player:
                 return {
                     "loaded": False,
                     "playing": False,
                     "position": 0,
                     "duration": 0,
+                    "path": "",
                     "error": self.last_error
                 }
 
             try:
+                playing = bool(self.player.isPlaying())
+
+                position = (
+                    self.player.getCurrentPosition() / 1000.0
+                )
+
+                duration = (
+                    self.player.getDuration() / 1000.0
+                )
+
                 return {
                     "loaded": True,
-                    "playing": bool(self.player.isPlaying()),
-                    "position": self.player.getCurrentPosition() / 1000,
-                    "duration": self.player.getDuration() / 1000,
+                    "playing": playing,
+                    "position": position,
+                    "duration": duration,
                     "path": self.current_file,
                     "error": self.last_error
                 }
 
             except Exception as error:
+
                 self.last_error = str(error)
 
                 return {
@@ -135,6 +246,7 @@ class MusicService:
                     "playing": False,
                     "position": 0,
                     "duration": 0,
+                    "path": "",
                     "error": self.last_error
                 }
 
@@ -143,18 +255,27 @@ music = MusicService()
 
 
 class CommandHandler(socketserver.StreamRequestHandler):
+
     def handle(self):
+
         try:
             raw = self.rfile.readline(65536)
 
             if not raw:
                 return
 
-            command = json.loads(raw.decode("utf-8"))
+            command = json.loads(
+                raw.decode("utf-8")
+            )
+
             action = command.get("action", "")
 
             if action == "play":
-                success = music.play(command.get("path", ""))
+
+                success = music.play(
+                    command.get("path", ""),
+                    command.get("metadata", {})
+                )
 
                 result = {
                     "ok": success,
@@ -162,33 +283,64 @@ class CommandHandler(socketserver.StreamRequestHandler):
                 }
 
             elif action == "pause":
+
                 music.pause()
                 result = {"ok": True}
 
             elif action == "resume":
+
                 music.resume()
                 result = {"ok": True}
 
             elif action == "seek":
-                music.seek(command.get("position", 0))
+
+                music.seek(
+                    command.get("position", 0)
+                )
+
                 result = {"ok": True}
 
             elif action == "stop":
+
                 music.stop()
                 result = {"ok": True}
 
+            elif action in (
+                "next",
+                "previous",
+                "play_pause"
+            ):
+
+                events.put(action)
+                result = {"ok": True}
+
+            elif action == "take_event":
+
+                try:
+                    result = {
+                        "event": events.get_nowait()
+                    }
+
+                except queue.Empty:
+                    result = {"event": None}
+
             elif action == "status":
+
                 result = music.status()
 
             else:
+
                 result = {
                     "ok": False,
                     "error": "Unknown command"
                 }
 
             self.wfile.write(
-                (json.dumps(result) + "\n").encode("utf-8")
+                (
+                    json.dumps(result) + "\n"
+                ).encode("utf-8")
             )
+
             self.wfile.flush()
 
         except Exception as error:
@@ -196,23 +348,44 @@ class CommandHandler(socketserver.StreamRequestHandler):
 
 
 class MusicServer(socketserver.ThreadingTCPServer):
+
     allow_reuse_address = True
     daemon_threads = True
 
 
 def main():
+
     print("TUNOVA BACKGROUND SERVICE STARTING")
 
     try:
-        with MusicServer((HOST, PORT), CommandHandler) as server:
+        context = PythonService.mService
+
+        if context is not None:
+            TunovaMediaSession.start(context)
+
+        with MusicServer(
+            (HOST, PORT),
+            CommandHandler
+        ) as server:
+
             print("TUNOVA SERVICE READY")
             server.serve_forever()
 
     except Exception as error:
-        print("TUNOVA SERVICE STARTUP ERROR:", error)
+
+        print(
+            "TUNOVA SERVICE STARTUP ERROR:",
+            error
+        )
 
     finally:
+
         music.stop()
+
+        try:
+            TunovaMediaSession.release()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
