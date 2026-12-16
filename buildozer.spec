@@ -1,8 +1,6 @@
+android.add_src = android_src
 
-[app]
-
-android.add_src = android_src/org/fabtech/tunova/MediaActionReceiver.java, android_src/org/fabtech/tunova/TunovaMediaSession.java
-android.extra_manifest_application_xml = android_src/extra_manifest_application_xml.xml
+android.extra_manifest_application_arguments = android_src/org/fabtech/tunova/extra_manifest_application_xml.xml
 title = Tunova Music Player
 package.name = tunova
 package.domain = org.fabtech
