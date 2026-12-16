@@ -2,6 +2,7 @@
 [app]
 
 android.add_src = android_src
+android.extra_manifest_application_arguments = android_src/extra_manifest_application_arguments.xml
 title = Tunova Music Player
 package.name = tunova
 package.domain = org.fabtech
