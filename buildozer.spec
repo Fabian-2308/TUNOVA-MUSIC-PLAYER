@@ -3,12 +3,9 @@
 title = Tunova Music Player
 package.name = tunova
 package.domain = org.fabtech
-android.add_src = android_src
 
+android.add_src = android_src
 android.extra_manifest_application_arguments = android_src/org/fabtech/tunova/extra_manifest_application_xml.xml
-title = Tunova Music Player
-package.name = tunova
-package.domain = org.fabtech
 
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,json
