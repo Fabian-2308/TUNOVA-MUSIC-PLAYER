@@ -4,7 +4,9 @@ package org.fabtech.tunova;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
@@ -20,19 +22,36 @@ public class TunovaMediaSession {
     private static final String CHANNEL_ID = "tunova_playback";
     private static final int NOTIFICATION_ID = 2002;
 
+    private static final String ACTION_PLAY =
+        "org.fabtech.tunova.PLAY";
+
+    private static final String ACTION_PAUSE =
+        "org.fabtech.tunova.PAUSE";
+
+    private static final String ACTION_NEXT =
+        "org.fabtech.tunova.NEXT";
+
+    private static final String ACTION_PREVIOUS =
+        "org.fabtech.tunova.PREVIOUS";
+
     private static MediaSession session;
     private static NotificationManager notificationManager;
     private static Context appContext;
+    private static Bitmap currentArtwork;
 
     private static String currentTitle = "Tunova Music Player";
     private static String currentArtist = "Unknown Artist";
     private static String currentAlbum = "Tunova";
 
     private static void sendCommand(String action) {
+
         new Thread(() -> {
+
             try {
                 java.net.Socket socket =
                     new java.net.Socket("127.0.0.1", 8765);
+
+                socket.setSoTimeout(2000);
 
                 java.io.OutputStream output =
                     socket.getOutputStream();
@@ -42,19 +61,25 @@ public class TunovaMediaSession {
 
                 output.write(message.getBytes("UTF-8"));
                 output.flush();
+
                 socket.close();
 
             } catch (Exception error) {
                 Log.e(TAG, "Media command failed: " + action, error);
             }
+
         }).start();
     }
 
     private static void sendSeekCommand(long position) {
+
         new Thread(() -> {
+
             try {
                 java.net.Socket socket =
                     new java.net.Socket("127.0.0.1", 8765);
+
+                socket.setSoTimeout(2000);
 
                 java.io.OutputStream output =
                     socket.getOutputStream();
@@ -65,11 +90,13 @@ public class TunovaMediaSession {
 
                 output.write(message.getBytes("UTF-8"));
                 output.flush();
+
                 socket.close();
 
             } catch (Exception error) {
                 Log.e(TAG, "Seek command failed", error);
             }
+
         }).start();
     }
 
@@ -225,6 +252,11 @@ public class TunovaMediaSession {
                         currentAlbum
                     );
 
+            if (currentArtwork != null) {
+                currentArtwork.recycle();
+                currentArtwork = null;
+            }
+
             if (artworkPath != null &&
                 !artworkPath.isEmpty()) {
 
@@ -232,6 +264,8 @@ public class TunovaMediaSession {
                     BitmapFactory.decodeFile(artworkPath);
 
                 if (bitmap != null) {
+
+                    currentArtwork = bitmap;
 
                     builder.putBitmap(
                         MediaMetadata.METADATA_KEY_ALBUM_ART,
@@ -296,10 +330,35 @@ public class TunovaMediaSession {
         }
     }
 
+    private static PendingIntent createActionIntent(
+        Context context,
+        String action,
+        int requestCode
+    ) {
+
+        Intent intent = new Intent(context, MediaActionReceiver.class);
+
+        intent.setAction(action);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            flags
+        );
+    }
+
     private static void showNotification(boolean playing) {
 
         try {
-            if (appContext == null || session == null) {
+            if (appContext == null || session == null ||
+                notificationManager == null) {
                 return;
             }
 
@@ -327,21 +386,53 @@ public class TunovaMediaSession {
             builder.setSmallIcon(icon)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist)
-                .setVisibility(
-                    Notification.VISIBILITY_PUBLIC
-                )
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(playing)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setCategory(
-                    Notification.CATEGORY_TRANSPORT
+                .setCategory(Notification.CATEGORY_TRANSPORT);
+
+            if (currentArtwork != null) {
+                builder.setLargeIcon(currentArtwork);
+            }
+
+            builder.addAction(
+                android.R.drawable.ic_media_previous,
+                "Previous",
+                createActionIntent(
+                    appContext,
+                    ACTION_PREVIOUS,
+                    101
                 )
-                .setStyle(
-                    new Notification.MediaStyle()
-                        .setMediaSession(
-                            session.getSessionToken()
-                        )
-                );
+            );
+
+            builder.addAction(
+                playing
+                    ? android.R.drawable.ic_media_pause
+                    : android.R.drawable.ic_media_play,
+                playing ? "Pause" : "Play",
+                createActionIntent(
+                    appContext,
+                    playing ? ACTION_PAUSE : ACTION_PLAY,
+                    102
+                )
+            );
+
+            builder.addAction(
+                android.R.drawable.ic_media_next,
+                "Next",
+                createActionIntent(
+                    appContext,
+                    ACTION_NEXT,
+                    103
+                )
+            );
+
+            builder.setStyle(
+                new Notification.MediaStyle()
+                    .setMediaSession(session.getSessionToken())
+                    .setShowActionsInCompactView(0, 1, 2)
+            );
 
             notificationManager.notify(
                 NOTIFICATION_ID,
@@ -361,11 +452,17 @@ public class TunovaMediaSession {
             }
 
             if (session != null) {
-
                 session.setActive(false);
                 session.release();
                 session = null;
             }
+
+            if (currentArtwork != null) {
+                currentArtwork.recycle();
+                currentArtwork = null;
+            }
+
+            appContext = null;
 
         } catch (Exception error) {
             Log.e(TAG, "MediaSession release failed", error);
