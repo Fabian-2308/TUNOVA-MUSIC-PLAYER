@@ -1,3 +1,8 @@
+[app]
+
+title = Tunova Music Player
+package.name = tunova
+package.domain = org.fabtech
 android.add_src = android_src
 
 android.extra_manifest_application_arguments = android_src/org/fabtech/tunova/extra_manifest_application_xml.xml
