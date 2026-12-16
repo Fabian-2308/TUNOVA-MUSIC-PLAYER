@@ -1,0 +1,4 @@
+<receiver
+    android:name="org.fabtech.tunova.MediaActionReceiver"
+    android:enabled="true"
+    android:exported="false" />
