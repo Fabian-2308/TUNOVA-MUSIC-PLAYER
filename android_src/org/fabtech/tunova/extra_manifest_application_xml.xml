@@ -1,4 +1,8 @@
-<receiver
-    android:name="org.fabtech.tunova.MediaActionReceiver"
-    android:enabled="true"
-    android:exported="false" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name="org.fabtech.tunova.MediaActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+    </application>
+</manifest>
