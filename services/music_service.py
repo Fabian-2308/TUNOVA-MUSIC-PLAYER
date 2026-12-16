@@ -10,6 +10,7 @@ from jnius import autoclass
 MediaPlayer = autoclass("android.media.MediaPlayer")
 AudioManager = autoclass("android.media.AudioManager")
 PythonService = autoclass("org.kivy.android.PythonService")
+
 TunovaMediaSession = autoclass(
     "org.fabtech.tunova.TunovaMediaSession"
 )
@@ -36,14 +37,12 @@ class MusicService:
 
     def update_android_state(self):
         try:
-            playing = bool(
-                self.player and self.player.isPlaying()
-            )
-
+            playing = False
             position = 0
             duration = 0
 
-            if self.player:
+            if self.player is not None:
+                playing = bool(self.player.isPlaying())
                 position = self.player.getCurrentPosition()
                 duration = self.player.getDuration()
 
@@ -71,18 +70,20 @@ class MusicService:
     def stop(self):
         with self.lock:
 
-            if self.player is not None:
-                try:
-                    self.player.stop()
-                except Exception:
-                    pass
-
-                try:
-                    self.player.release()
-                except Exception:
-                    pass
-
+            old_player = self.player
             self.player = None
+
+            if old_player is not None:
+                try:
+                    old_player.stop()
+                except Exception:
+                    pass
+
+                try:
+                    old_player.release()
+                except Exception:
+                    pass
+
             self.current_file = ""
 
             self.update_android_state()
@@ -140,6 +141,8 @@ class MusicService:
                 self.update_metadata()
                 self.update_android_state()
 
+                print("TUNOVA PLAYING:", filepath)
+
                 return True
 
             except Exception as error:
@@ -160,6 +163,8 @@ class MusicService:
                 self.player = None
                 self.current_file = ""
 
+                self.update_android_state()
+
                 return False
 
     def pause(self):
@@ -173,6 +178,7 @@ class MusicService:
 
             except Exception as error:
                 self.last_error = str(error)
+                print("TUNOVA PAUSE ERROR:", error)
 
     def resume(self):
 
@@ -185,6 +191,7 @@ class MusicService:
 
             except Exception as error:
                 self.last_error = str(error)
+                print("TUNOVA RESUME ERROR:", error)
 
     def seek(self, position):
 
@@ -196,12 +203,19 @@ class MusicService:
                         int(float(position) * 1000)
                     )
 
+                    duration = self.player.getDuration()
+                    milliseconds = min(
+                        milliseconds,
+                        max(0, int(duration))
+                    )
+
                     self.player.seekTo(milliseconds)
 
                 self.update_android_state()
 
             except Exception as error:
                 self.last_error = str(error)
+                print("TUNOVA SEEK ERROR:", error)
 
     def status(self):
 
@@ -264,10 +278,7 @@ class CommandHandler(socketserver.StreamRequestHandler):
             if not raw:
                 return
 
-            command = json.loads(
-                raw.decode("utf-8")
-            )
-
+            command = json.loads(raw.decode("utf-8"))
             action = command.get("action", "")
 
             if action == "play":
@@ -336,9 +347,7 @@ class CommandHandler(socketserver.StreamRequestHandler):
                 }
 
             self.wfile.write(
-                (
-                    json.dumps(result) + "\n"
-                ).encode("utf-8")
+                (json.dumps(result) + "\n").encode("utf-8")
             )
 
             self.wfile.flush()
