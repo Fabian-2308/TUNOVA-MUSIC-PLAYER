@@ -34,6 +34,8 @@ class MusicService:
         self.cover = ""
 
         self.lock = threading.RLock()
+        self.paused = False
+        self.prepared = False
 
     def update_android_state(self):
         try:
@@ -41,15 +43,18 @@ class MusicService:
             position = 0
             duration = 0
 
-            if self.player is not None:
-                playing = bool(self.player.isPlaying())
-                position = self.player.getCurrentPosition()
-                duration = self.player.getDuration()
+            with self.lock:
+                player = self.player
+
+                if player is not None and self.prepared:
+                    playing = bool(player.isPlaying())
+                    position = int(player.getCurrentPosition())
+                    duration = int(player.getDuration())
 
             TunovaMediaSession.updateState(
                 playing,
-                max(0, int(position)),
-                max(0, int(duration))
+                max(0, position),
+                max(0, duration)
             )
 
         except Exception as error:
@@ -69,22 +74,23 @@ class MusicService:
 
     def stop(self):
         with self.lock:
-
             old_player = self.player
+
             self.player = None
+            self.current_file = ""
+            self.paused = False
+            self.prepared = False
 
             if old_player is not None:
                 try:
                     old_player.stop()
-                except Exception:
-                    pass
+                except Exception as error:
+                    print("TUNOVA STOP WARNING:", error)
 
                 try:
                     old_player.release()
-                except Exception:
-                    pass
-
-            self.current_file = ""
+                except Exception as error:
+                    print("TUNOVA RELEASE WARNING:", error)
 
             self.update_android_state()
 
@@ -132,10 +138,14 @@ class MusicService:
 
                 player.setDataSource(filepath)
                 player.prepare()
-                player.start()
 
                 self.player = player
                 self.current_file = filepath
+                self.prepared = True
+                self.paused = False
+
+                player.start()
+
                 self.last_error = ""
 
                 self.update_metadata()
@@ -162,6 +172,8 @@ class MusicService:
 
                 self.player = None
                 self.current_file = ""
+                self.prepared = False
+                self.paused = False
 
                 self.update_android_state()
 
@@ -171,63 +183,99 @@ class MusicService:
 
         with self.lock:
             try:
-                if self.player and self.player.isPlaying():
+                if self.player is None or not self.prepared:
+                    return False
+
+                if self.player.isPlaying():
                     self.player.pause()
+
+                self.paused = True
 
                 self.update_android_state()
 
+                print("TUNOVA PAUSED")
+
+                return True
+
             except Exception as error:
+
                 self.last_error = str(error)
+
                 print("TUNOVA PAUSE ERROR:", error)
+
+                return False
 
     def resume(self):
 
         with self.lock:
             try:
-                if self.player and not self.player.isPlaying():
+                if self.player is None or not self.prepared:
+                    return False
+
+                if not self.player.isPlaying():
                     self.player.start()
+
+                self.paused = False
 
                 self.update_android_state()
 
+                print("TUNOVA RESUMED")
+
+                return True
+
             except Exception as error:
+
                 self.last_error = str(error)
+
                 print("TUNOVA RESUME ERROR:", error)
+
+                return False
 
     def seek(self, position):
 
         with self.lock:
             try:
-                if self.player:
-                    milliseconds = max(
-                        0,
-                        int(float(position) * 1000)
-                    )
+                if self.player is None or not self.prepared:
+                    return False
 
-                    duration = self.player.getDuration()
-                    milliseconds = min(
-                        milliseconds,
-                        max(0, int(duration))
-                    )
+                milliseconds = max(
+                    0,
+                    int(float(position) * 1000)
+                )
 
-                    self.player.seekTo(milliseconds)
+                duration = int(self.player.getDuration())
+
+                milliseconds = min(
+                    milliseconds,
+                    max(0, duration)
+                )
+
+                self.player.seekTo(milliseconds)
 
                 self.update_android_state()
 
+                return True
+
             except Exception as error:
+
                 self.last_error = str(error)
+
                 print("TUNOVA SEEK ERROR:", error)
+
+                return False
 
     def status(self):
 
         with self.lock:
 
-            if not self.player:
+            if self.player is None or not self.prepared:
                 return {
                     "loaded": False,
                     "playing": False,
                     "position": 0,
                     "duration": 0,
                     "path": "",
+                    "paused": False,
                     "error": self.last_error
                 }
 
@@ -248,6 +296,7 @@ class MusicService:
                     "position": position,
                     "duration": duration,
                     "path": self.current_file,
+                    "paused": not playing,
                     "error": self.last_error
                 }
 
@@ -255,12 +304,15 @@ class MusicService:
 
                 self.last_error = str(error)
 
+                print("TUNOVA STATUS ERROR:", error)
+
                 return {
                     "loaded": False,
                     "playing": False,
                     "position": 0,
                     "duration": 0,
                     "path": "",
+                    "paused": False,
                     "error": self.last_error
                 }
 
@@ -295,25 +347,37 @@ class CommandHandler(socketserver.StreamRequestHandler):
 
             elif action == "pause":
 
-                music.pause()
-                result = {"ok": True}
+                success = music.pause()
+
+                result = {
+                    "ok": success,
+                    "error": music.last_error
+                }
 
             elif action == "resume":
 
-                music.resume()
-                result = {"ok": True}
+                success = music.resume()
+
+                result = {
+                    "ok": success,
+                    "error": music.last_error
+                }
 
             elif action == "seek":
 
-                music.seek(
+                success = music.seek(
                     command.get("position", 0)
                 )
 
-                result = {"ok": True}
+                result = {
+                    "ok": success,
+                    "error": music.last_error
+                }
 
             elif action == "stop":
 
                 music.stop()
+
                 result = {"ok": True}
 
             elif action in (
@@ -323,6 +387,7 @@ class CommandHandler(socketserver.StreamRequestHandler):
             ):
 
                 events.put(action)
+
                 result = {"ok": True}
 
             elif action == "take_event":
@@ -346,14 +411,26 @@ class CommandHandler(socketserver.StreamRequestHandler):
                     "error": "Unknown command"
                 }
 
-            self.wfile.write(
-                (json.dumps(result) + "\n").encode("utf-8")
-            )
+            response = json.dumps(result) + "\n"
 
+            self.wfile.write(response.encode("utf-8"))
             self.wfile.flush()
 
         except Exception as error:
+
             print("TUNOVA COMMAND ERROR:", error)
+
+            try:
+                response = json.dumps({
+                    "ok": False,
+                    "error": str(error)
+                }) + "\n"
+
+                self.wfile.write(response.encode("utf-8"))
+                self.wfile.flush()
+
+            except Exception:
+                pass
 
 
 class MusicServer(socketserver.ThreadingTCPServer):
@@ -378,6 +455,7 @@ def main():
         ) as server:
 
             print("TUNOVA SERVICE READY")
+
             server.serve_forever()
 
     except Exception as error:
@@ -393,8 +471,8 @@ def main():
 
         try:
             TunovaMediaSession.release()
-        except Exception:
-            pass
+        except Exception as error:
+            print("TUNOVA MEDIA SESSION RELEASE ERROR:", error)
 
 
 if __name__ == "__main__":
