@@ -5,7 +5,7 @@ package.name = tunova
 package.domain = org.fabtech
 
 android.add_src = android_src
-android.extra_manifest_application_arguments = android_src/org/fabtech/tunova/extra_manifest_application_xml.xml
+android.extra_manifest_application_xml = android_src/org/fabtech/tunova/extra_manifest_application_xml.xml
 
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,json
