@@ -1,4 +1,5 @@
 <receiver
+    xmlns:android="http://schemas.android.com/apk/res/android"
     android:name="org.fabtech.tunova.MediaActionReceiver"
     android:enabled="true"
     android:exported="false">
