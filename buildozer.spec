@@ -22,7 +22,7 @@ android.minapi = 24
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 p4a.branch = develop
-p4a.extra_args = --extra-manifest-application-xml='<receiver android:name="org.fabtech.tunova.MediaActionReceiver" android:enabled="true" android:exported="false"><intent-filter><action android:name="org.fabtech.tunova.PLAY" /><action android:name="org.fabtech.tunova.PAUSE" /><action android:name="org.fabtech.tunova.NEXT" /><action android:name="org.fabtech.tunova.PREVIOUS" /></intent-filter></receiver>'
+p4a.extra_args = --extra-manifest-application-xml='<receiver xmlns:android="http://schemas.android.com/apk/res/android" android:name="org.fabtech.tunova.MediaActionReceiver" android:enabled="true" android:exported="false"><intent-filter><action android:name="org.fabtech.tunova.PLAY" /><action android:name="org.fabtech.tunova.PAUSE" /><action android:name="org.fabtech.tunova.NEXT" /><action android:name="org.fabtech.tunova.PREVIOUS" /></intent-filter></receiver>'
 
 android.permissions = INTERNET,READ_EXTERNAL_STORAGE,READ_MEDIA_AUDIO,POST_NOTIFICATIONS,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PLAYBACK
 
