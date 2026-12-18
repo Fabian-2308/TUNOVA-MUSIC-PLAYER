@@ -1,4 +1,13 @@
 <receiver
     android:name="org.fabtech.tunova.MediaActionReceiver"
     android:enabled="true"
-    android:exported="false" />
+    android:exported="false">
+
+    <intent-filter>
+        <action android:name="org.fabtech.tunova.PLAY" />
+        <action android:name="org.fabtech.tunova.PAUSE" />
+        <action android:name="org.fabtech.tunova.NEXT" />
+        <action android:name="org.fabtech.tunova.PREVIOUS" />
+    </intent-filter>
+
+</receiver>
