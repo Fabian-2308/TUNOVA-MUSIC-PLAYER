@@ -1070,17 +1070,37 @@ class HybridAudioEngine:
             if self.active else False
         )
 
-    def pause(self):
+    
+def pause(self):
 
+    try:
         if self.active:
-            self.active.pause()
+            result = self.active.pause()
 
-    def resume(self, position=None):
+            if result is False:
+                return False
 
-        return (
-            self.active.resume(position)
-            if self.active else False
-        )
+            return True
+
+        return False
+
+    except Exception as error:
+        print("TUNOVA HYBRID PAUSE ERROR:", error)
+        return False
+
+
+def resume(self, position=None):
+
+    try:
+        if self.active:
+            return bool(self.active.resume(position))
+
+        return False
+
+    except Exception as error:
+        print("TUNOVA HYBRID RESUME ERROR:", error)
+        return False
+        
 
     def seek(self, position):
 
@@ -1765,18 +1785,15 @@ class TunovaMusicPlayer(App):
 
         return self.audio.get_position()
 
-    def toggle_playback(self):
 
+def toggle_playback(self):
+
+    try:
         if not self.audio.loaded:
 
             if self.current_index >= 0:
-
-                self.play_song(
-                    self.current_index
-                )
-
+                self.play_song(self.current_index)
             else:
-
                 self.library.status.text = (
                     "Choose a song first."
                 )
@@ -1785,17 +1802,33 @@ class TunovaMusicPlayer(App):
 
         if self.audio.is_playing():
 
-            self.audio.pause()
-            self.paused = True
+            success = self.audio.pause()
+
+            if success is not False:
+                self.paused = True
 
         else:
 
             position = self.audio.get_position()
 
-            if self.audio.resume(position):
+            success = self.audio.resume(position)
+
+            if success:
                 self.paused = False
 
         self.update_playback_buttons()
+
+    except Exception as error:
+
+        print("TUNOVA PLAYBACK CONTROL ERROR:", error)
+
+        try:
+            self.library.status.text = (
+                "Playback control failed. Try again."
+            )
+        except Exception:
+            pass
+
 
     def update_playback_buttons(self):
 
