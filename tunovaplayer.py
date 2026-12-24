@@ -1338,6 +1338,11 @@ class TunovaMusicPlayer(App):
         self.manager.add_widget(self.library)
         self.manager.add_widget(self.player)
         self.player.update_recording_ui(False)
+                if JNIUS_AVAILABLE and ANDROID_AVAILABLE:
+            from android import activity
+            activity.bind(
+                on_activity_result=self.on_activity_result
+            )
 
         Clock.schedule_interval(self.update_playback, .3)
         Clock.schedule_once(self.startup_scan, 1)
