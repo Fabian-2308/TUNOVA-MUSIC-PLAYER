@@ -52,16 +52,20 @@ public class TunovaRecordingService extends Service {
 
     private volatile boolean isRecording = false;
     private volatile boolean isPaused = false;
+    private volatile boolean isFinalizing = false;
 
     private String outputPath;
     private int sampleRate = 48000;
-    private long totalAudioBytes = 0;
+    private volatile long totalAudioBytes = 0;
 
     private OutputStream recordingOutput;
     private Uri recordingUri;
+
     private boolean usingMediaStore = false;
+    private boolean recordingStarted = false;
 
     private final Object pauseLock = new Object();
+    private final Object writeLock = new Object();
 
     public static void startRecording(
             Context context, String path, int rate) {
@@ -100,11 +104,8 @@ public class TunovaRecordingService extends Service {
 
         intent.setAction(action);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
+        // These commands are sent to the already-running service.
+        context.startService(intent);
     }
 
     @Override
@@ -123,25 +124,17 @@ public class TunovaRecordingService extends Service {
 
         String action = intent.getAction();
 
-        if (ACTION_STOP.equals(action)) {
-            finishRecording();
+        if (ACTION_START.equals(action)) {
 
-        } else if (ACTION_PAUSE.equals(action)) {
-            pauseInternal();
-
-        } else if (ACTION_RESUME.equals(action)) {
-            resumeInternal();
-
-        } else if (ACTION_START.equals(action)) {
-
-            if (isRecording) {
+            if (isRecording || recordingStarted) {
                 return START_NOT_STICKY;
             }
 
             outputPath = intent.getStringExtra(EXTRA_PATH);
             sampleRate = intent.getIntExtra(EXTRA_RATE, 48000);
 
-            if (outputPath == null || outputPath.trim().isEmpty()) {
+            if (outputPath == null ||
+                    outputPath.trim().isEmpty()) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -152,8 +145,20 @@ public class TunovaRecordingService extends Service {
 
             } catch (Exception e) {
                 Log.e(TAG, "Could not start recording", e);
-                finishRecording();
+                cleanupAfterFailure();
             }
+
+        } else if (ACTION_PAUSE.equals(action)) {
+
+            pauseInternal();
+
+        } else if (ACTION_RESUME.equals(action)) {
+
+            resumeInternal();
+
+        } else if (ACTION_STOP.equals(action)) {
+
+            finishRecording();
         }
 
         return START_NOT_STICKY;
@@ -164,13 +169,19 @@ public class TunovaRecordingService extends Service {
         Notification notification = buildNotification();
 
         if (Build.VERSION.SDK_INT >= 29) {
+
             startForeground(
                     NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             );
+
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification
+            );
         }
     }
 
@@ -205,13 +216,18 @@ public class TunovaRecordingService extends Service {
 
         stopIntent.setAction(ACTION_STOP);
 
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
         PendingIntent stopPendingIntent =
                 PendingIntent.getService(
                         this,
                         3004,
                         stopIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT |
-                                PendingIntent.FLAG_IMMUTABLE
+                        pendingFlags
                 );
 
         Notification.Builder builder =
@@ -257,6 +273,10 @@ public class TunovaRecordingService extends Service {
 
     private void beginRecording() throws Exception {
 
+        if (sampleRate < 8000 || sampleRate > 48000) {
+            sampleRate = 48000;
+        }
+
         int minBuffer = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -294,6 +314,8 @@ public class TunovaRecordingService extends Service {
         totalAudioBytes = 0;
         isPaused = false;
         isRecording = true;
+        recordingStarted = true;
+        isFinalizing = false;
 
         audioRecord.startRecording();
 
@@ -318,24 +340,33 @@ public class TunovaRecordingService extends Service {
                     }
 
                     int bytesRead = recorder.read(
-                            buffer, 0, buffer.length
+                            buffer,
+                            0,
+                            buffer.length
                     );
 
-                    if (bytesRead > 0 &&
-                            isRecording && !isPaused) {
+                    if (bytesRead > 0) {
 
-                        recordingOutput.write(
-                                buffer, 0, bytesRead
-                        );
+                        synchronized (writeLock) {
 
-                        totalAudioBytes += bytesRead;
+                            if (isRecording && !isPaused) {
+
+                                recordingOutput.write(
+                                        buffer,
+                                        0,
+                                        bytesRead
+                                );
+
+                                totalAudioBytes += bytesRead;
+                            }
+                        }
 
                     } else if (bytesRead < 0 &&
                             isRecording && !isPaused) {
 
                         Log.w(
                                 TAG,
-                                "AudioRecord read returned: " + bytesRead
+                                "AudioRecord read error: " + bytesRead
                         );
 
                         Thread.sleep(20);
@@ -348,13 +379,21 @@ public class TunovaRecordingService extends Service {
 
             } catch (Exception e) {
 
-                if (isRecording) {
-                    Log.e(TAG, "Recording thread error", e);
-                }
+                Log.e(TAG, "Recording thread error", e);
 
             } finally {
 
+                isRecording = false;
+                isPaused = false;
+
+                synchronized (pauseLock) {
+                    pauseLock.notifyAll();
+                }
+
                 closeAndFinalizeRecording();
+
+                stopForeground(true);
+                stopSelf();
             }
 
         }, "TunovaRecordingThread");
@@ -423,7 +462,8 @@ public class TunovaRecordingService extends Service {
 
             recordingOutput =
                     getContentResolver().openOutputStream(
-                            recordingUri, "w"
+                            recordingUri,
+                            "w"
                     );
 
             if (recordingOutput == null) {
@@ -454,7 +494,8 @@ public class TunovaRecordingService extends Service {
             recordingUri = Uri.fromFile(outputFile);
 
             recordingOutput = new FileOutputStream(
-                    outputFile, false
+                    outputFile,
+                    false
             );
 
             usingMediaStore = false;
@@ -504,9 +545,8 @@ public class TunovaRecordingService extends Service {
 
             audioRecord.startRecording();
 
-            isPaused = false;
-
             synchronized (pauseLock) {
+                isPaused = false;
                 pauseLock.notifyAll();
             }
 
@@ -522,7 +562,7 @@ public class TunovaRecordingService extends Service {
 
     private void finishRecording() {
 
-        if (!isRecording) {
+        if (!recordingStarted) {
             stopForeground(true);
             stopSelf();
             return;
@@ -555,11 +595,9 @@ public class TunovaRecordingService extends Service {
                 thread != Thread.currentThread()) {
 
             try {
-
                 thread.join(10000);
 
             } catch (InterruptedException e) {
-
                 Thread.currentThread().interrupt();
             }
 
@@ -574,13 +612,55 @@ public class TunovaRecordingService extends Service {
             }
         }
 
+        if (thread == null) {
+            closeAndFinalizeRecording();
+        }
+
         recordingThread = null;
+        recordingStarted = false;
+
+        stopForeground(true);
+        stopSelf();
+
+        Log.i(TAG, "Recording stopped");
+    }
+
+    private void cleanupAfterFailure() {
+
+        isRecording = false;
+        isPaused = false;
+
+        synchronized (pauseLock) {
+            pauseLock.notifyAll();
+        }
+
+        Thread thread = recordingThread;
+
+        if (thread != null &&
+                thread != Thread.currentThread()) {
+
+            try {
+                thread.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        closeAndFinalizeRecording();
+
+        recordingStarted = false;
 
         stopForeground(true);
         stopSelf();
     }
 
-    private void closeAndFinalizeRecording() {
+    private synchronized void closeAndFinalizeRecording() {
+
+        if (isFinalizing) {
+            return;
+        }
+
+        isFinalizing = true;
 
         try {
 
@@ -607,6 +687,8 @@ public class TunovaRecordingService extends Service {
 
         releaseAudioRecord();
 
+        recordingStarted = false;
+
         Log.i(
                 TAG,
                 "Recording finished: " + recordingUri
@@ -630,7 +712,8 @@ public class TunovaRecordingService extends Service {
 
             android.os.ParcelFileDescriptor pfd =
                     getContentResolver().openFileDescriptor(
-                            recordingUri, "rw"
+                            recordingUri,
+                            "rw"
                     );
 
             if (pfd == null) {
@@ -641,20 +724,14 @@ public class TunovaRecordingService extends Service {
 
             try {
 
-                FileOutputStream stream =
+                FileChannel channel =
                         new FileOutputStream(
                                 pfd.getFileDescriptor()
-                        );
-
-                FileChannel channel = stream.getChannel();
+                        ).getChannel();
 
                 channel.position(0);
-
                 channel.write(ByteBuffer.wrap(header));
-
                 channel.force(true);
-
-                stream.close();
 
             } finally {
 
@@ -699,9 +776,9 @@ public class TunovaRecordingService extends Service {
             int rate,
             int channels) {
 
-        long byteRate = (long) rate * channels * 2;
-
         byte[] header = new byte[44];
+
+        long byteRate = (long) rate * channels * 2;
 
         writeAscii(header, 0, "RIFF");
         writeInt(header, 4, audioLength + 36);
@@ -723,7 +800,9 @@ public class TunovaRecordingService extends Service {
     }
 
     private void writeAscii(
-            byte[] data, int offset, String value) {
+            byte[] data,
+            int offset,
+            String value) {
 
         for (int i = 0; i < value.length(); i++) {
             data[offset + i] = (byte) value.charAt(i);
@@ -731,7 +810,9 @@ public class TunovaRecordingService extends Service {
     }
 
     private void writeInt(
-            byte[] data, int offset, long value) {
+            byte[] data,
+            int offset,
+            long value) {
 
         data[offset] = (byte) (value & 0xff);
         data[offset + 1] = (byte) ((value >> 8) & 0xff);
@@ -740,7 +821,9 @@ public class TunovaRecordingService extends Service {
     }
 
     private void writeShort(
-            byte[] data, int offset, int value) {
+            byte[] data,
+            int offset,
+            int value) {
 
         data[offset] = (byte) (value & 0xff);
         data[offset + 1] = (byte) ((value >> 8) & 0xff);
@@ -752,8 +835,8 @@ public class TunovaRecordingService extends Service {
 
             try {
                 audioRecord.release();
-
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "AudioRecord release warning", e);
             }
 
             audioRecord = null;
@@ -763,7 +846,7 @@ public class TunovaRecordingService extends Service {
     @Override
     public void onDestroy() {
 
-        if (isRecording) {
+        if (isRecording || recordingStarted) {
             finishRecording();
         }
 
