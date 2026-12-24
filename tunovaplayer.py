@@ -684,6 +684,10 @@ class SongRow(ButtonBehavior, BoxLayout):
                                    if duration else "--:--",
                               color=GREY, font_size=dp(10),
                               size_hint=(None, 1), width=dp(43)))
+        delete_button = make_button("DEL", lambda *_: App.get_running_app().confirm_delete_song(song), 38, (0.48, 0.10, 0.20, 1), 9)
+        delete_button.size_hint_x = None
+        delete_button.width = dp(48)
+        self.add_widget(delete_button)
 
     def _sync(self, *_):
         self._bg.pos = self.pos
@@ -1020,12 +1024,18 @@ class PlayerScreen(Screen):
             size_hint_y=None, height=dp(42), spacing=dp(8)
         )
         self.record_button = make_button(
-            "START RECORDING", self.start_recording, 40, PINK, 10
+            "START RECORDING", self.start_recording, 40, PINK, 9
+        )
+        self.pause_record_button = make_button(
+            "PAUSE", self.pause_recording, 40, CARD, 9
         )
         self.stop_record_button = make_button(
-            "STOP RECORDING", self.stop_recording, 40, CARD, 10
+            "STOP", self.stop_recording, 40, CARD, 9
         )
+        self.pause_record_button.disabled = True
+        self.stop_record_button.disabled = True
         recording_controls.add_widget(self.record_button)
+        recording_controls.add_widget(self.pause_record_button)
         recording_controls.add_widget(self.stop_record_button)
         root.add_widget(recording_controls)
 
@@ -1148,18 +1158,25 @@ class PlayerScreen(Screen):
     def stop_recording(self, *_):
         App.get_running_app().stop_recording()
 
-    def update_recording_ui(self, active, elapsed_text="00:00"):
+    def pause_recording(self, *_):
+        App.get_running_app().toggle_recording_pause()
+
+    def update_recording_ui(self, active, elapsed_text="00:00", paused=False):
         if active:
-            self.recording_status.text = "RECORDING  " + elapsed_text
-            self.recording_status.color = PINK
+            self.recording_status.text = ("RECORDING PAUSED  " if paused else "RECORDING  ") + elapsed_text
+            self.recording_status.color = GREY if paused else PINK
             self.record_button.text = "RECORDING..."
             self.record_button.disabled = True
+            self.pause_record_button.text = "RESUME" if paused else "PAUSE"
+            self.pause_record_button.disabled = False
             self.stop_record_button.disabled = False
         else:
             self.recording_status.text = "RECORDING: OFF"
             self.recording_status.color = GREY
             self.record_button.text = "START RECORDING"
             self.record_button.disabled = False
+            self.pause_record_button.text = "PAUSE"
+            self.pause_record_button.disabled = True
             self.stop_record_button.disabled = True
 
     def back_library(self, *_):
@@ -1200,6 +1217,8 @@ class TunovaMusicPlayer(App):
         # from the music playback service.
         self.recording_active = False
         self.recording_started_at = 0.0
+        self.recording_elapsed_before_pause = 0.0
+        self.recording_paused = False
         self.recording_path = ""
         self.recording_rate = 48000
         self._recording_permission_pending = False
@@ -1305,9 +1324,9 @@ class TunovaMusicPlayer(App):
 
     def _start_recording_service(self):
         try:
-            os.makedirs(os.path.join(self.user_data_dir, "recordings"), exist_ok=True)
             filename = "Tunova_Recording_" + time.strftime("%Y%m%d_%H%M%S") + ".wav"
-            path = os.path.join(self.user_data_dir, "recordings", filename)
+            # Java service publishes this file through Android MediaStore in Music/Tunova Recordings.
+            path = os.path.join(STORAGE, "Music", "Tunova Recordings", filename)
 
             RecordingService = autoclass(
                 "org.fabtech.tunova.TunovaRecordingService"
@@ -1320,6 +1339,8 @@ class TunovaMusicPlayer(App):
 
             self.recording_path = path
             self.recording_started_at = time.monotonic()
+            self.recording_elapsed_before_pause = 0.0
+            self.recording_paused = False
             self.recording_active = True
             self.player.update_recording_ui(True, "00:00")
             self.show_recording_message(
@@ -1349,10 +1370,12 @@ class TunovaMusicPlayer(App):
             saved_path = self.recording_path
             self.recording_active = False
             self.recording_started_at = 0.0
+            self.recording_elapsed_before_pause = 0.0
+            self.recording_paused = False
             self.recording_path = ""
             self.player.update_recording_ui(False)
             self.show_recording_message(
-                "Recording stopped. WAV file saved in Tunova's recordings folder:\n"
+                "Recording stopped. WAV file saved in Music/Tunova Recordings:\n"
                 + saved_path
             )
             print("TUNOVA RECORDING STOPPED:", saved_path)
@@ -1364,10 +1387,62 @@ class TunovaMusicPlayer(App):
             )
             print("TUNOVA RECORDING STOP ERROR:", exc)
 
+    def toggle_recording_pause(self, *_):
+        if not self.recording_active:
+            return
+        try:
+            RecordingService = autoclass("org.fabtech.tunova.TunovaRecordingService")
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            activity = PythonActivity.mActivity
+            if self.recording_paused:
+                RecordingService.resumeRecording(activity)
+                self.recording_started_at = time.monotonic()
+                self.recording_paused = False
+            else:
+                RecordingService.pauseRecording(activity)
+                self.recording_elapsed_before_pause += max(0.0, time.monotonic() - self.recording_started_at)
+                self.recording_started_at = 0.0
+                self.recording_paused = True
+            self.player.update_recording_ui(True, self.recording_elapsed_text(), self.recording_paused)
+        except Exception as exc:
+            self.show_recording_message("Could not change recording state: " + str(exc))
+
+    def confirm_delete_song(self, song):
+        content = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(9))
+        popup = Popup(title="Delete permanently?", content=content, size_hint=(.88, None), height=dp(205))
+        content.add_widget(Label(text="Delete this file from your phone?\n" + os.path.basename(song.get("path", "")), color=WHITE, halign="center"))
+        buttons = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        buttons.add_widget(make_button("CANCEL", lambda *_: popup.dismiss(), 42, CARD, 10))
+        buttons.add_widget(make_button("DELETE", lambda *_: (popup.dismiss(), self.delete_song_file(song)), 42, (0.62, .08, .18, 1), 10))
+        content.add_widget(buttons)
+        popup.open()
+
+    def delete_song_file(self, song):
+        path = song.get("path", "")
+        if not path:
+            return
+        if self.audio.loaded and 0 <= self.current_index < len(self.songs) and self.songs[self.current_index].get("path") == path:
+            self.stop_music()
+        try:
+            if JNIUS_AVAILABLE and ANDROID_AVAILABLE:
+                Activity = autoclass("org.kivy.android.PythonActivity")
+                FileManager = autoclass("org.fabtech.tunova.TunovaFileManager")
+                result = FileManager.deleteFile(Activity.mActivity, path)
+                self.library.status.text = str(result)
+                Clock.schedule_once(lambda _dt: self.scan_music(), 1.5)
+            else:
+                os.remove(path)
+                self.scan_music()
+        except Exception as exc:
+            self.show_recording_message("Could not delete file. Android may need to approve deletion.\n" + str(exc))
+
     def recording_elapsed_text(self):
-        if not self.recording_active or not self.recording_started_at:
+        if not self.recording_active:
             return "00:00"
-        seconds = max(0, int(time.monotonic() - self.recording_started_at))
+        elapsed = self.recording_elapsed_before_pause
+        if not self.recording_paused and self.recording_started_at:
+            elapsed += max(0.0, time.monotonic() - self.recording_started_at)
+        seconds = max(0, int(elapsed))
         return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
     def show_recording_message(self, message):
