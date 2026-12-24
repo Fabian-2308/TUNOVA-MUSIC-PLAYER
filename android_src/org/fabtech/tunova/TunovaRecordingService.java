@@ -166,7 +166,7 @@ public class TunovaRecordingService extends Service {
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
-                .addAction(android.R.drawable.ic_media_stop, "Stop recording", stopPendingIntent);
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop recording", stopPendingIntent);
         return builder.build();
     }
 
