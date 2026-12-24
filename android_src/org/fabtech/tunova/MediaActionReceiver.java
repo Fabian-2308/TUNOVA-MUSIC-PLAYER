@@ -13,33 +13,27 @@ public class MediaActionReceiver extends BroadcastReceiver {
 
     private static final String TAG = "TunovaMediaReceiver";
 
-    private static void sendCommand(String action) {
+    private static void sendMusicCommand(String action) {
 
         new Thread(() -> {
 
-            try {
-                Socket socket = new Socket("127.0.0.1", 8765);
-
-                OutputStream output = socket.getOutputStream();
+            try (Socket socket = new Socket("127.0.0.1", 8765);
+                 OutputStream output = socket.getOutputStream()) {
 
                 String message =
-                    "{\"action\":\"" + action + "\"}\n";
+                        "{\"action\":\"" + action + "\"}\n";
 
                 output.write(message.getBytes("UTF-8"));
                 output.flush();
 
-                socket.close();
-
             } catch (Exception error) {
 
-                Log.e(
-                    TAG,
-                    "Could not send media command: " + action,
-                    error
-                );
+                Log.e(TAG,
+                        "Could not send media command: " + action,
+                        error);
             }
 
-        }).start();
+        }, "TunovaMediaCommand").start();
     }
 
     @Override
@@ -54,19 +48,19 @@ public class MediaActionReceiver extends BroadcastReceiver {
         switch (action) {
 
             case "org.fabtech.tunova.PLAY":
-                sendCommand("resume");
+                sendMusicCommand("resume");
                 break;
 
             case "org.fabtech.tunova.PAUSE":
-                sendCommand("pause");
+                sendMusicCommand("pause");
                 break;
 
             case "org.fabtech.tunova.NEXT":
-                sendCommand("next");
+                sendMusicCommand("next");
                 break;
 
             case "org.fabtech.tunova.PREVIOUS":
-                sendCommand("previous");
+                sendMusicCommand("previous");
                 break;
 
             default:
