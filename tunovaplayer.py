@@ -1352,10 +1352,12 @@ class TunovaMusicPlayer(App):
             self.recording_path = ""
             self.player.update_recording_ui(False)
             self.show_recording_message(
-                "Recording stopped. WAV file saved in Tunova's private recordings folder:\n"
+                "Recording stopped. WAV file saved in Tunova's recordings folder:\n"
                 + saved_path
             )
             print("TUNOVA RECORDING STOPPED:", saved_path)
+            # Refresh the library after the recorder has finished closing the WAV file.
+            Clock.schedule_once(lambda _dt: self.scan_music(), 1.0)
         except Exception as exc:
             self.show_recording_message(
                 "Could not stop recording from Tunova: " + str(exc)
@@ -1426,9 +1428,10 @@ class TunovaMusicPlayer(App):
     def _scan_worker(self):
         found = []
         error_message = None
-        if not os.path.isdir(STORAGE):
-            error_message = "Phone storage is unavailable. Check storage permission."
-        else:
+        scanned_paths = set()
+
+        # Scan the phone's shared storage for ordinary music files.
+        if os.path.isdir(STORAGE):
             try:
                 for root, dirs, files in os.walk(STORAGE):
                     dirs[:] = [d for d in dirs
@@ -1436,12 +1439,36 @@ class TunovaMusicPlayer(App):
                     for filename in files:
                         if filename.lower().endswith(FORMATS):
                             path = os.path.join(root, filename)
+                            if path in scanned_paths:
+                                continue
+                            scanned_paths.add(path)
                             try:
                                 found.append(self.read_metadata(path))
                             except Exception as exc:
                                 print("Skipping file:", path, exc)
             except Exception as exc:
                 error_message = "Music scan failed: " + str(exc)
+        else:
+            error_message = "Phone storage is unavailable. Check storage permission."
+
+        # Recordings are currently written to Tunova's private app folder,
+        # which is outside /storage/emulated/0 and was therefore missed above.
+        recordings_dir = os.path.join(self.user_data_dir, "recordings")
+        if os.path.isdir(recordings_dir):
+            try:
+                for root, _dirs, files in os.walk(recordings_dir):
+                    for filename in files:
+                        if filename.lower().endswith(FORMATS):
+                            path = os.path.join(root, filename)
+                            if path in scanned_paths:
+                                continue
+                            scanned_paths.add(path)
+                            try:
+                                found.append(self.read_metadata(path))
+                            except Exception as exc:
+                                print("Skipping Tunova recording:", path, exc)
+            except Exception as exc:
+                print("Tunova recordings scan error:", exc)
         found.sort(key=lambda item: item["title"].lower())
         Clock.schedule_once(
             lambda _dt: self._scan_finished(found, error_message), 0
