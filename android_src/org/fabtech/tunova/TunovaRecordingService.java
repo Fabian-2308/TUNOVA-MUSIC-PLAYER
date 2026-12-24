@@ -6,6 +6,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -14,12 +15,21 @@ import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.IBinder;
+import android.provider.MediaStore;
+import android.net.Uri;
 import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.RandomAccessFile;
+import java.io.OutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.io.InputStream;
+import java.io.FileInputStream;
+import java.io.FileDescriptor;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.util.Locale;
 
 public class TunovaRecordingService extends Service {
 
@@ -34,6 +44,12 @@ public class TunovaRecordingService extends Service {
     private static final String ACTION_STOP =
             "org.fabtech.tunova.RECORD_STOP";
 
+    private static final String ACTION_PAUSE =
+            "org.fabtech.tunova.RECORD_PAUSE";
+
+    private static final String ACTION_RESUME =
+            "org.fabtech.tunova.RECORD_RESUME";
+
     private static final String EXTRA_PATH = "recording_path";
     private static final String EXTRA_RATE = "sample_rate";
 
@@ -41,11 +57,19 @@ public class TunovaRecordingService extends Service {
     private Thread recordingThread;
 
     private volatile boolean isRecording = false;
+    private volatile boolean isPaused = false;
 
     private String outputPath;
     private int sampleRate = 48000;
 
     private long totalAudioBytes = 0;
+
+    private OutputStream recordingOutput;
+
+    private Uri recordingUri;
+    private boolean usingMediaStore = false;
+
+    private final Object pauseLock = new Object();
 
     public static void startRecording(
             Context context,
@@ -66,8 +90,20 @@ public class TunovaRecordingService extends Service {
     }
 
     public static void stopRecording(Context context) {
+        sendAction(context, ACTION_STOP);
+    }
+
+    public static void pauseRecording(Context context) {
+        sendAction(context, ACTION_PAUSE);
+    }
+
+    public static void resumeRecording(Context context) {
+        sendAction(context, ACTION_RESUME);
+    }
+
+    private static void sendAction(Context context, String action) {
         Intent intent = new Intent(context, TunovaRecordingService.class);
-        intent.setAction(ACTION_STOP);
+        intent.setAction(action);
         context.startService(intent);
     }
 
@@ -91,7 +127,21 @@ public class TunovaRecordingService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (ACTION_PAUSE.equals(action)) {
+            pauseInternal();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_RESUME.equals(action)) {
+            resumeInternal();
+            return START_NOT_STICKY;
+        }
+
         if (ACTION_START.equals(action)) {
+
+            if (isRecording) {
+                return START_NOT_STICKY;
+            }
 
             outputPath = intent.getStringExtra(EXTRA_PATH);
             sampleRate = intent.getIntExtra(EXTRA_RATE, 48000);
@@ -140,7 +190,7 @@ public class TunovaRecordingService extends Service {
             );
 
             channel.setDescription(
-                    "Notification shown while Tunova is recording audio"
+                    "Notification shown while Tunova records audio"
             );
 
             NotificationManager manager =
@@ -174,12 +224,15 @@ public class TunovaRecordingService extends Service {
         }
 
         builder.setContentTitle("Tunova is recording")
-                .setContentText("Your audio recording is in progress")
+                .setContentText(
+                        isPaused ? "Recording paused" :
+                                "Your audio recording is in progress"
+                )
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .addAction(
-                        android.R.drawable.ic_media_pause,
+                        android.R.drawable.ic_media_stop,
                         "Stop recording",
                         stopPendingIntent
                 );
@@ -187,24 +240,20 @@ public class TunovaRecordingService extends Service {
         return builder.build();
     }
 
+    private void updateNotification() {
+        NotificationManager manager =
+                (NotificationManager) getSystemService(
+                        Context.NOTIFICATION_SERVICE
+                );
+
+        if (manager != null) {
+            manager.notify(NOTIFICATION_ID, buildNotification());
+        }
+    }
+
     private void beginRecording() throws Exception {
 
-        if (isRecording) {
-            return;
-        }
-
-        File outputFile = new File(outputPath);
-
-        File parent = outputFile.getParentFile();
-
-        if (parent != null && !parent.exists()) {
-            if (!parent.mkdirs()) {
-                throw new IOException("Could not create recording folder");
-            }
-        }
-
         int channelConfig = AudioFormat.CHANNEL_IN_MONO;
-
         int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
 
         int minBuffer = AudioRecord.getMinBufferSize(
@@ -231,18 +280,15 @@ public class TunovaRecordingService extends Service {
             throw new IOException("Microphone could not be initialized");
         }
 
-        FileOutputStream output = new FileOutputStream(outputFile, false);
+        openRecordingFile();
 
-        // Reserve the first 44 bytes for the WAV header.
-        output.write(new byte[44]);
+        recordingOutput.write(new byte[44]);
 
         totalAudioBytes = 0;
-
-        audioRecord.startRecording();
-
+        isPaused = false;
         isRecording = true;
 
-        final FileOutputStream recordingOutput = output;
+        audioRecord.startRecording();
 
         recordingThread = new Thread(() -> {
 
@@ -252,145 +298,330 @@ public class TunovaRecordingService extends Service {
 
                 while (isRecording) {
 
+                    if (isPaused) {
+                        synchronized (pauseLock) {
+                            while (isPaused && isRecording) {
+                                pauseLock.wait();
+                            }
+                        }
+                        continue;
+                    }
+
                     int bytesRead = audioRecord.read(
                             buffer,
                             0,
                             buffer.length
                     );
 
-                    if (bytesRead > 0) {
+                    if (bytesRead > 0 && isRecording && !isPaused) {
                         recordingOutput.write(buffer, 0, bytesRead);
                         totalAudioBytes += bytesRead;
                     }
                 }
 
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+
             } catch (Exception e) {
-                Log.e(TAG, "Recording thread error", e);
-
-            } finally {
-
-                try {
-                    recordingOutput.flush();
-                    recordingOutput.close();
-                } catch (IOException e) {
-                    Log.e(TAG, "Could not close recording file", e);
+                if (isRecording) {
+                    Log.e(TAG, "Recording thread error", e);
                 }
 
-                finalizeWavFile();
-
-                releaseAudioRecord();
-
-                Log.i(TAG, "Recording finished: " + outputPath);
+            } finally {
+                closeAndFinalizeRecording();
             }
 
         }, "TunovaRecordingThread");
 
         recordingThread.start();
+
+        Log.i(TAG, "Recording started");
     }
 
-    private void finishRecording() {
+    private void openRecordingFile() throws Exception {
 
-        isRecording = false;
+        String fileName = new File(outputPath).getName();
 
-        if (audioRecord != null) {
-            try {
+        if (!fileName.toLowerCase(Locale.US).endsWith(".wav")) {
+            fileName += ".wav";
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
+            ContentValues values = new ContentValues();
+
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "audio/wav");
+            values.put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "Music/Tunova Recordings"
+            );
+            values.put(
+                    MediaStore.MediaColumns.IS_PENDING,
+                    1
+            );
+
+            recordingUri = getContentResolver().insert(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    values
+            );
+
+            if (recordingUri == null) {
+                throw new IOException("Could not create public recording");
+            }
+
+            recordingOutput = getContentResolver().openOutputStream(
+                    recordingUri,
+                    "w"
+            );
+
+            if (recordingOutput == null) {
+                throw new IOException("Could not open recording output");
+            }
+
+            usingMediaStore = true;
+
+        } else {
+
+            File folder = new File(
+                    android.os.Environment.getExternalStoragePublicDirectory(
+                            android.os.Environment.DIRECTORY_MUSIC
+                    ),
+                    "Tunova Recordings"
+            );
+
+            if (!folder.exists() && !folder.mkdirs()) {
+                throw new IOException("Could not create recording folder");
+            }
+
+            File outputFile = new File(folder, fileName);
+
+            recordingUri = Uri.fromFile(outputFile);
+
+            recordingOutput = new FileOutputStream(outputFile, false);
+
+            usingMediaStore = false;
+        }
+    }
+
+    private void pauseInternal() {
+
+        if (!isRecording || isPaused) {
+            return;
+        }
+
+        isPaused = true;
+
+        try {
+            if (audioRecord != null) {
                 audioRecord.stop();
-            } catch (Exception ignored) {
             }
+        } catch (Exception e) {
+            Log.w(TAG, "Pause warning", e);
         }
 
-        if (recordingThread != null) {
-            try {
-                recordingThread.join(3000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        releaseAudioRecord();
-
-        stopForeground(true);
-        stopSelf();
+        updateNotification();
+        Log.i(TAG, "Recording paused");
     }
 
-    private void finalizeWavFile() {
+    private void resumeInternal() {
 
-        if (outputPath == null) {
+        if (!isRecording || !isPaused) {
             return;
         }
 
         try {
 
-            RandomAccessFile wavFile =
-                    new RandomAccessFile(outputPath, "rw");
+            if (audioRecord != null) {
+                audioRecord.startRecording();
+            }
 
-            writeWavHeader(
-                    wavFile,
-                    totalAudioBytes,
-                    sampleRate,
-                    1,
-                    sampleRate * 2
-            );
+            isPaused = false;
 
-            wavFile.close();
+            synchronized (pauseLock) {
+                pauseLock.notifyAll();
+            }
+
+            updateNotification();
+
+            Log.i(TAG, "Recording resumed");
 
         } catch (Exception e) {
-            Log.e(TAG, "Could not finalize WAV file", e);
+            Log.e(TAG, "Could not resume recording", e);
         }
     }
 
-    private void writeWavHeader(
-            RandomAccessFile file,
+    private void finishRecording() {
+
+        if (!isRecording) {
+            stopForeground(true);
+            stopSelf();
+            return;
+        }
+
+        isRecording = false;
+        isPaused = false;
+
+        synchronized (pauseLock) {
+            pauseLock.notifyAll();
+        }
+
+        try {
+            if (audioRecord != null) {
+                audioRecord.stop();
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (recordingThread != null) {
+            try {
+                recordingThread.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        stopForeground(true);
+        stopSelf();
+    }
+
+    private void closeAndFinalizeRecording() {
+
+        try {
+            if (recordingOutput != null) {
+                recordingOutput.flush();
+                recordingOutput.close();
+                recordingOutput = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Could not close recording", e);
+        }
+
+        try {
+            finalizeWavFile();
+        } catch (Exception e) {
+            Log.e(TAG, "Could not finalize WAV", e);
+        }
+
+        releaseAudioRecord();
+
+        Log.i(TAG, "Recording finished: " + recordingUri);
+    }
+
+    private void finalizeWavFile() throws Exception {
+
+        if (recordingUri == null) {
+            return;
+        }
+
+        byte[] header = createWavHeader(
+                totalAudioBytes,
+                sampleRate,
+                1
+        );
+
+        if (usingMediaStore &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
+            android.os.ParcelFileDescriptor pfd =
+                    getContentResolver().openFileDescriptor(
+                            recordingUri,
+                            "rw"
+                    );
+
+            if (pfd == null) {
+                throw new IOException("Could not update WAV header");
+            }
+
+            try {
+                FileDescriptor fd = pfd.getFileDescriptor();
+
+                FileOutputStream stream = new FileOutputStream(fd);
+                FileChannel channel = stream.getChannel();
+
+                channel.position(0);
+                channel.write(ByteBuffer.wrap(header));
+                channel.force(true);
+
+                stream.close();
+
+            } finally {
+                pfd.close();
+            }
+
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+
+            getContentResolver().update(
+                    recordingUri,
+                    values,
+                    null,
+                    null
+            );
+
+        } else {
+
+            File file = new File(recordingUri.getPath());
+
+            RandomAccessFile wavFile = new RandomAccessFile(file, "rw");
+
+            try {
+                wavFile.seek(0);
+                wavFile.write(header);
+            } finally {
+                wavFile.close();
+            }
+        }
+    }
+
+    private byte[] createWavHeader(
             long audioLength,
-            long sampleRate,
-            int channels,
-            long byteRate
-    ) throws IOException {
+            int rate,
+            int channels
+    ) {
 
-        long totalDataLength = audioLength + 36;
+        long byteRate = (long) rate * channels * 2;
 
-        file.seek(0);
+        byte[] header = new byte[44];
 
-        file.writeBytes("RIFF");
-        writeInt(file, totalDataLength);
-        file.writeBytes("WAVE");
+        writeAscii(header, 0, "RIFF");
+        writeInt(header, 4, audioLength + 36);
+        writeAscii(header, 8, "WAVE");
+        writeAscii(header, 12, "fmt ");
+        writeInt(header, 16, 16);
+        writeShort(header, 20, 1);
+        writeShort(header, 22, channels);
+        writeInt(header, 24, rate);
+        writeInt(header, 28, byteRate);
+        writeShort(header, 32, channels * 2);
+        writeShort(header, 34, 16);
+        writeAscii(header, 36, "data");
+        writeInt(header, 40, audioLength);
 
-        file.writeBytes("fmt ");
-        writeInt(file, 16);
-
-        writeShort(file, 1);
-        writeShort(file, channels);
-
-        writeInt(file, sampleRate);
-        writeInt(file, byteRate);
-
-        writeShort(file, channels * 2);
-        writeShort(file, 16);
-
-        file.writeBytes("data");
-        writeInt(file, audioLength);
+        return header;
     }
 
-    private void writeInt(RandomAccessFile file, long value)
-            throws IOException {
-
-        file.write((int) (value & 0xff));
-        file.write((int) ((value >> 8) & 0xff));
-        file.write((int) ((value >> 16) & 0xff));
-        file.write((int) ((value >> 24) & 0xff));
+    private void writeAscii(byte[] data, int offset, String value) {
+        for (int i = 0; i < value.length(); i++) {
+            data[offset + i] = (byte) value.charAt(i);
+        }
     }
 
-    private void writeShort(RandomAccessFile file, int value)
-            throws IOException {
+    private void writeInt(byte[] data, int offset, long value) {
+        data[offset] = (byte) (value & 0xff);
+        data[offset + 1] = (byte) ((value >> 8) & 0xff);
+        data[offset + 2] = (byte) ((value >> 16) & 0xff);
+        data[offset + 3] = (byte) ((value >> 24) & 0xff);
+    }
 
-        file.write(value & 0xff);
-        file.write((value >> 8) & 0xff);
+    private void writeShort(byte[] data, int offset, int value) {
+        data[offset] = (byte) (value & 0xff);
+        data[offset + 1] = (byte) ((value >> 8) & 0xff);
     }
 
     private void releaseAudioRecord() {
 
         if (audioRecord != null) {
-
             try {
                 audioRecord.release();
             } catch (Exception ignored) {
@@ -403,13 +634,8 @@ public class TunovaRecordingService extends Service {
     @Override
     public void onDestroy() {
 
-        isRecording = false;
-
-        if (audioRecord != null) {
-            try {
-                audioRecord.stop();
-            } catch (Exception ignored) {
-            }
+        if (isRecording) {
+            finishRecording();
         }
 
         releaseAudioRecord();
