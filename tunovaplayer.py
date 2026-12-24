@@ -633,70 +633,176 @@ class HybridAudioEngine:
 # SONG ROW
 # ============================================================
 
+
 class SongRow(ButtonBehavior, BoxLayout):
+
     def __init__(self, song, on_tap, active=False, **kwargs):
         super().__init__(
-            orientation="horizontal", size_hint_y=None, height=dp(72),
-            padding=[dp(9), dp(6)], spacing=dp(10), **kwargs
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(72),
+            padding=[dp(9), dp(6)],
+            spacing=dp(10),
+            **kwargs
         )
+
         self.song = song
+        self.on_tap_callback = on_tap
         self.is_active = active
+        self.long_pressed = False
+        self.hold_event = None
+
         self.normal = (0.105, 0.075, 0.19, 1)
         self.active_color = (0.20, 0.09, 0.34, 1)
         self.pressed = (0.28, 0.12, 0.44, 1)
-        with self.canvas.before:
-            self._bg_color = Color(*(self.active_color if active else self.normal))
-            self._bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(14)])
-        self.bind(pos=self._sync, size=self._sync, state=self._state)
-        self.bind(on_release=lambda *_: on_tap(song))
 
-        cover_box = BoxLayout(size_hint=(None, 1), width=dp(55))
+        with self.canvas.before:
+            self._bg_color = Color(
+                *(self.active_color if active else self.normal)
+            )
+            self._bg = RoundedRectangle(
+                pos=self.pos,
+                size=self.size,
+                radius=[dp(14)]
+            )
+
+        self.bind(
+            pos=self._sync,
+            size=self._sync,
+            state=self._state,
+            on_press=self._start_hold,
+            on_release=self._finish_press
+        )
+
+        # Album artwork
+        cover_box = BoxLayout(
+            size_hint=(None, 1),
+            width=dp(55)
+        )
+
         cover_path = song.get("cover")
+
         if cover_path and os.path.isfile(cover_path):
             cover_box.add_widget(Image(source=cover_path))
         else:
-            tile = Label(text="MUSIC", color=(.95, .68, 1, 1),
-                         font_size=dp(10), bold=True)
+            tile = Label(
+                text="MUSIC",
+                color=(.95, .68, 1, 1),
+                font_size=dp(10),
+                bold=True
+            )
+
             with tile.canvas.before:
                 Color(.31, .12, .48, 1)
-                tile._tile = RoundedRectangle(pos=tile.pos, size=tile.size,
-                                               radius=[dp(10)])
-            tile.bind(pos=lambda w, v: setattr(w._tile, "pos", v),
-                      size=lambda w, v: setattr(w._tile, "size", v))
+                tile._tile = RoundedRectangle(
+                    pos=tile.pos,
+                    size=tile.size,
+                    radius=[dp(10)]
+                )
+
+            tile.bind(
+                pos=lambda w, v: setattr(w._tile, "pos", v),
+                size=lambda w, v: setattr(w._tile, "size", v)
+            )
+
             cover_box.add_widget(tile)
+
         self.add_widget(cover_box)
 
-        details = BoxLayout(orientation="vertical", spacing=dp(1))
-        title = Label(text=song.get("title", "Unknown title"),
-                      color=WHITE, bold=True, font_size=dp(13),
-                      halign="left", valign="middle", shorten=True)
-        title.bind(size=lambda w, *_: setattr(w, "text_size", w.size))
-        artist = Label(text=song.get("artist", "Unknown Artist"),
-                       color=GREY, font_size=dp(11),
-                       halign="left", valign="middle", shorten=True)
-        artist.bind(size=lambda w, *_: setattr(w, "text_size", w.size))
+        # Song information
+        details = BoxLayout(
+            orientation="vertical",
+            spacing=dp(1)
+        )
+
+        title = Label(
+            text=song.get("title", "Unknown title"),
+            color=WHITE,
+            bold=True,
+            font_size=dp(13),
+            halign="left",
+            valign="middle",
+            shorten=True
+        )
+
+        title.bind(
+            size=lambda w, *_: setattr(w, "text_size", w.size)
+        )
+
+        artist = Label(
+            text=song.get("artist", "Unknown Artist"),
+            color=GREY,
+            font_size=dp(11),
+            halign="left",
+            valign="middle",
+            shorten=True
+        )
+
+        artist.bind(
+            size=lambda w, *_: setattr(w, "text_size", w.size)
+        )
+
         details.add_widget(title)
         details.add_widget(artist)
         self.add_widget(details)
 
+        # Duration
         duration = int(song.get("duration", 0) or 0)
-        self.add_widget(Label(text=f"{duration//60:02d}:{duration%60:02d}"
-                                   if duration else "--:--",
-                              color=GREY, font_size=dp(10),
-                              size_hint=(None, 1), width=dp(43)))
-        delete_button = make_button("DEL", lambda *_: App.get_running_app().confirm_delete_song(song), 38, (0.48, 0.10, 0.20, 1), 9)
-        delete_button.size_hint_x = None
-        delete_button.width = dp(48)
-        self.add_widget(delete_button)
+
+        self.add_widget(
+            Label(
+                text=f"{duration//60:02d}:{duration%60:02d}"
+                if duration else "--:--",
+                color=GREY,
+                font_size=dp(10),
+                size_hint=(None, 1),
+                width=dp(43)
+            )
+        )
+
+    def _start_hold(self, *_):
+        self.long_pressed = False
+
+        if self.hold_event:
+            self.hold_event.cancel()
+
+        self.hold_event = Clock.schedule_once(
+            self._long_press,
+            1.0
+        )
+
+    def _long_press(self, *_):
+        self.long_pressed = True
+
+        app = App.get_running_app()
+
+        if app:
+            app.confirm_delete_song(self.song)
+
+    def _finish_press(self, *_):
+
+        if self.hold_event:
+            self.hold_event.cancel()
+            self.hold_event = None
+
+        if not self.long_pressed:
+            self.on_tap_callback(self.song)
 
     def _sync(self, *_):
         self._bg.pos = self.pos
         self._bg.size = self.size
 
     def _state(self, *_):
-        self._bg_color.rgba = self.pressed if self.state == "down" else (
-            self.active_color if self.is_active else self.normal
+        self._bg_color.rgba = (
+            self.pressed
+            if self.state == "down"
+            else (
+                self.active_color
+                if self.is_active
+                else self.normal
+            )
         )
+
 
 
 # ============================================================
