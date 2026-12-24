@@ -1,3 +1,4 @@
+
 [app]
 
 title = Tunova Music Player
@@ -28,11 +29,11 @@ android.add_src = android_src
 
 p4a.branch = develop
 
-# Native Android service and media notification receiver
+# Recording service and music notification receiver
 p4a.extra_args = --extra-manifest-application-xml='<service android:name="org.fabtech.tunova.TunovaRecordingService" android:enabled="true" android:exported="false" android:foregroundServiceType="microphone" /><receiver android:name="org.fabtech.tunova.MediaActionReceiver" android:enabled="true" android:exported="false"><intent-filter><action android:name="org.fabtech.tunova.PLAY" /><action android:name="org.fabtech.tunova.PAUSE" /><action android:name="org.fabtech.tunova.NEXT" /><action android:name="org.fabtech.tunova.PREVIOUS" /></intent-filter></receiver>'
 
 # Android permissions
-android.permissions = INTERNET,READ_EXTERNAL_STORAGE,READ_MEDIA_AUDIO,POST_NOTIFICATIONS,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PLAYBACK,RECORD_AUDIO,FOREGROUND_SERVICE_MICROPHONE
+android.permissions = INTERNET,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE,READ_MEDIA_AUDIO,POST_NOTIFICATIONS,FOREGROUND_SERVICE,FOREGROUND_SERVICE_MEDIA_PLAYBACK,FOREGROUND_SERVICE_MICROPHONE,RECORD_AUDIO
 
 # Private application storage
 android.private_storage = True
