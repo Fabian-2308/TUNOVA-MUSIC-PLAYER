@@ -249,7 +249,7 @@ public class TunovaRecordingService extends Service {
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .addAction(
-                        0,
+                        android.R.drawable.ic_menu_close_clear_cancel,
                         "Stop recording",
                         stopPendingIntent
                 );
