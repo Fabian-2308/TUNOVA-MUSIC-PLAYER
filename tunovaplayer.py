@@ -1297,94 +1297,6 @@ class PlayerScreen(Screen):
         return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
-# ============================================================
-# MAIN APP
-# ============================================================
-
-class TunovaMusicPlayer(App):
-    def build(self):
-        self.title = "TUNOVA MUSIC PLAYER"
-        self.songs = []
-        self.audio = HybridAudioEngine()
-        self.audio.set_media_action_callback(self.handle_media_action)
-
-        self.current_index = -1
-        self.favorites = []
-        self.recent = []
-        self.playlists = {}
-        self.paused = False
-        self.shuffle = False
-        self.repeat = False
-        self.scanning = False
-        self.is_seeking = False
-        self.last_error = ""
-        self.pending_delete_path = ""
-
-        # Recording is handled by TunovaRecordingService.java, separately
-        # from the music playback service.
-        self.recording_active = False
-        self.recording_started_at = 0.0
-        self.recording_elapsed_before_pause = 0.0
-        self.recording_paused = False
-        self.recording_path = ""
-        self.recording_rate = 48000
-        self._recording_permission_pending = False
-
-        self.load_data()
-
-        self.manager = ScreenManager()
-        self.library = LibraryScreen(name="library")
-        self.player = PlayerScreen(name="player")
-        self.manager.add_widget(self.library)
-        self.manager.add_widget(self.player)
-        self.player.update_recording_ui(False)
-                if JNIUS_AVAILABLE and ANDROID_AVAILABLE:
-            from android import activity
-            activity.bind(
-                on_activity_result=self.on_activity_result
-            )
-
-        Clock.schedule_interval(self.update_playback, .3)
-        Clock.schedule_once(self.startup_scan, 1)
-        return self.manager
-
-    # Android notification/lock-screen event callback
-    def handle_media_action(self, action):
-        action = str(action).lower()
-        print("TUNOVA MEDIA ACTION:", action)
-        if action in ("next", "skip_next"):
-            self.next_song()
-        elif action in ("previous", "prev", "skip_previous"):
-            self.previous_song()
-        elif action in ("play_pause", "toggle"):
-            self.toggle_playback()
-        elif action in ("resume", "play"):
-            if self.audio.loaded and not self.audio.is_playing():
-                if self.audio.resume(self.audio.get_position()):
-                    self.paused = False
-                    self.update_playback_buttons()
-        elif action == "pause":
-            if self.audio.loaded and self.audio.is_playing():
-                if self.audio.pause():
-                    self.paused = True
-                    self.update_playback_buttons()
-
-    def startup_scan(self, _dt):
-        if ANDROID_AVAILABLE:
-            permissions = []
-            for name in ("READ_MEDIA_AUDIO", "READ_EXTERNAL_STORAGE",
-                         "POST_NOTIFICATIONS"):
-                try:
-                    permissions.append(getattr(Permission, name))
-                except Exception:
-                    pass
-            try:
-                if permissions:
-                    request_permissions(permissions, self.permission_callback)
-                else:
-                    self.scan_music()
-            except Exception as exc:
-
 class TunovaMusicPlayer(App):
     def build(self):
         self.title = "TUNOVA MUSIC PLAYER"
@@ -1994,7 +1906,7 @@ def delete_song_file(self, song):
         self.update_playback_buttons()
         self.library.update_mini_player()
 
-        def on_stop(self):
+    def on_stop(self):
         try:
             self.audio.stop()
             self.audio.shutdown()
