@@ -1318,6 +1318,7 @@ class TunovaMusicPlayer(App):
         self.scanning = False
         self.is_seeking = False
         self.last_error = ""
+        self.pending_delete_path = ""
 
         # Recording is handled by TunovaRecordingService.java, separately
         # from the music playback service.
