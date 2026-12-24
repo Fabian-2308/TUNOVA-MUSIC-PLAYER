@@ -1866,15 +1866,28 @@ def delete_song_file(self, song):
         self.update_playback_buttons()
         self.library.update_mini_player()
 
-    def on_stop(self):
-        # Stop/shutdown only the music engine. Do NOT stop
-        # TunovaRecordingService here: it must continue recording after
-        # the activity is backgrounded or the screen is locked.
+        def on_stop(self):
         try:
             self.audio.stop()
             self.audio.shutdown()
         except Exception:
             pass
+
+    def on_activity_result(self, request_code, result_code, intent):
+        if request_code == 7412:
+            if result_code == -1:
+                Clock.schedule_once(
+                    lambda dt: self.scan_music(), 0.5
+                )
+                self.show_recording_message(
+                    "Song deleted successfully."
+                )
+            else:
+                self.show_recording_message(
+                    "Deletion cancelled."
+                )
+
+            self.pending_delete_path = ""
 
 
 if __name__ == "__main__":
