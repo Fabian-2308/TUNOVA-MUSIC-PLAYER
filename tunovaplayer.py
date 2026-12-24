@@ -970,7 +970,7 @@ class PlayerScreen(Screen):
         header.add_widget(make_button("MENU", self.show_options, 38, CARD, 9))
         root.add_widget(header)
 
-        self.artwork = CircularArtwork(size_hint=(1, .43))
+        self.artwork = CircularArtwork(size_hint=(1, .34))
         root.add_widget(self.artwork)
         self.title_label = make_label("Choose a song", 18, WHITE, True, 42)
         root.add_widget(self.title_label)
@@ -1011,6 +1011,24 @@ class PlayerScreen(Screen):
         options.add_widget(self.shuffle_button)
         options.add_widget(self.repeat_button)
         root.add_widget(options)
+
+        # Microphone recording controls. Recording runs in a separate
+        # Android foreground service, so it is not tied to this screen.
+        self.recording_status = make_label("RECORDING: OFF", 11, GREY, True, 25)
+        root.add_widget(self.recording_status)
+        recording_controls = BoxLayout(
+            size_hint_y=None, height=dp(42), spacing=dp(8)
+        )
+        self.record_button = make_button(
+            "START RECORDING", self.start_recording, 40, PINK, 10
+        )
+        self.stop_record_button = make_button(
+            "STOP RECORDING", self.stop_recording, 40, CARD, 10
+        )
+        recording_controls.add_widget(self.record_button)
+        recording_controls.add_widget(self.stop_record_button)
+        root.add_widget(recording_controls)
+
         root.add_widget(make_button("BACK TO MUSIC LIBRARY",
                                     self.back_library, 43, CARD, 11))
         self.add_widget(root)
@@ -1124,6 +1142,26 @@ class PlayerScreen(Screen):
         self.play_button.text = "PLAY"
         popup.dismiss()
 
+    def start_recording(self, *_):
+        App.get_running_app().start_recording()
+
+    def stop_recording(self, *_):
+        App.get_running_app().stop_recording()
+
+    def update_recording_ui(self, active, elapsed_text="00:00"):
+        if active:
+            self.recording_status.text = "RECORDING  " + elapsed_text
+            self.recording_status.color = PINK
+            self.record_button.text = "RECORDING..."
+            self.record_button.disabled = True
+            self.stop_record_button.disabled = False
+        else:
+            self.recording_status.text = "RECORDING: OFF"
+            self.recording_status.color = GREY
+            self.record_button.text = "START RECORDING"
+            self.record_button.disabled = False
+            self.stop_record_button.disabled = True
+
     def back_library(self, *_):
         self.manager.current = "library"
 
@@ -1158,6 +1196,14 @@ class TunovaMusicPlayer(App):
         self.is_seeking = False
         self.last_error = ""
 
+        # Recording is handled by TunovaRecordingService.java, separately
+        # from the music playback service.
+        self.recording_active = False
+        self.recording_started_at = 0.0
+        self.recording_path = ""
+        self.recording_rate = 48000
+        self._recording_permission_pending = False
+
         self.load_data()
 
         self.manager = ScreenManager()
@@ -1165,6 +1211,7 @@ class TunovaMusicPlayer(App):
         self.player = PlayerScreen(name="player")
         self.manager.add_widget(self.library)
         self.manager.add_widget(self.player)
+        self.player.update_recording_ui(False)
 
         Clock.schedule_interval(self.update_playback, .3)
         Clock.schedule_once(self.startup_scan, 1)
@@ -1213,6 +1260,135 @@ class TunovaMusicPlayer(App):
 
     def permission_callback(self, _permissions, _results):
         Clock.schedule_once(lambda _dt: self.scan_music(), .4)
+
+    # --------------------------------------------------------
+    # MICROPHONE RECORDING
+    # --------------------------------------------------------
+    def start_recording(self, *_):
+        """Request microphone permission, then start the Android service."""
+        if self.recording_active:
+            self.player.update_recording_ui(True, self.recording_elapsed_text())
+            return
+
+        if not ANDROID_AVAILABLE or not JNIUS_AVAILABLE:
+            self.show_recording_message(
+                "Recording is available in the Android APK, not desktop mode."
+            )
+            return
+
+        if self._recording_permission_pending:
+            return
+
+        try:
+            microphone_permission = getattr(Permission, "RECORD_AUDIO")
+            self._recording_permission_pending = True
+            request_permissions(
+                [microphone_permission], self.recording_permission_callback
+            )
+        except Exception as exc:
+            self._recording_permission_pending = False
+            self.show_recording_message(
+                "Could not request microphone permission: " + str(exc)
+            )
+
+    def recording_permission_callback(self, permissions, results):
+        self._recording_permission_pending = False
+        granted = bool(results) and all(bool(value) for value in results)
+        if not granted:
+            Clock.schedule_once(
+                lambda _dt: self.show_recording_message(
+                    "Microphone permission was not granted. Allow it in Android app settings."
+                ), 0
+            )
+            return
+        Clock.schedule_once(lambda _dt: self._start_recording_service(), 0)
+
+    def _start_recording_service(self):
+        try:
+            os.makedirs(os.path.join(self.user_data_dir, "recordings"), exist_ok=True)
+            filename = "Tunova_Recording_" + time.strftime("%Y%m%d_%H%M%S") + ".wav"
+            path = os.path.join(self.user_data_dir, "recordings", filename)
+
+            RecordingService = autoclass(
+                "org.fabtech.tunova.TunovaRecordingService"
+            )
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            activity = PythonActivity.mActivity
+
+            # This Java method starts a microphone foreground service.
+            RecordingService.startRecording(activity, path, self.recording_rate)
+
+            self.recording_path = path
+            self.recording_started_at = time.monotonic()
+            self.recording_active = True
+            self.player.update_recording_ui(True, "00:00")
+            self.show_recording_message(
+                "Recording started. It should continue when you leave Tunova or lock the screen."
+            )
+            print("TUNOVA RECORDING STARTED:", path)
+        except Exception as exc:
+            self.recording_active = False
+            self.recording_path = ""
+            self.player.update_recording_ui(False)
+            self.show_recording_message(
+                "Could not start recording. Check that TunovaRecordingService.java "
+                "is included in the APK and microphone permission is allowed.\n" + str(exc)
+            )
+            print("TUNOVA RECORDING START ERROR:", exc)
+
+    def stop_recording(self, *_):
+        if not self.recording_active:
+            self.player.update_recording_ui(False)
+            return
+        try:
+            RecordingService = autoclass(
+                "org.fabtech.tunova.TunovaRecordingService"
+            )
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            RecordingService.stopRecording(PythonActivity.mActivity)
+            saved_path = self.recording_path
+            self.recording_active = False
+            self.recording_started_at = 0.0
+            self.recording_path = ""
+            self.player.update_recording_ui(False)
+            self.show_recording_message(
+                "Recording stopped. WAV file saved in Tunova's private recordings folder:\n"
+                + saved_path
+            )
+            print("TUNOVA RECORDING STOPPED:", saved_path)
+        except Exception as exc:
+            self.show_recording_message(
+                "Could not stop recording from Tunova: " + str(exc)
+            )
+            print("TUNOVA RECORDING STOP ERROR:", exc)
+
+    def recording_elapsed_text(self):
+        if not self.recording_active or not self.recording_started_at:
+            return "00:00"
+        seconds = max(0, int(time.monotonic() - self.recording_started_at))
+        return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+    def show_recording_message(self, message):
+        def show(_dt):
+            try:
+                content = BoxLayout(
+                    orientation="vertical", padding=dp(10), spacing=dp(8)
+                )
+                popup = Popup(
+                    title="Tunova Recording", content=content,
+                    size_hint=(.9, None), height=dp(220)
+                )
+                content.add_widget(Label(
+                    text=message, color=WHITE, halign="center",
+                    valign="middle"
+                ))
+                content.add_widget(make_button(
+                    "OK", lambda *_: popup.dismiss(), 40, PURPLE, 10
+                ))
+                popup.open()
+            except Exception as exc:
+                print("Recording message:", message, exc)
+        Clock.schedule_once(show, 0)
 
     def load_data(self):
         self.data_file = os.path.join(self.user_data_dir, "tunova_data.json")
@@ -1420,6 +1596,9 @@ class TunovaMusicPlayer(App):
             self.audio.seek(position)
 
     def update_playback(self, _dt):
+        if self.recording_active:
+            self.player.update_recording_ui(True, self.recording_elapsed_text())
+
         if not self.audio.loaded or self.current_index < 0:
             return
         actual_playing = self.audio.is_playing()
@@ -1460,6 +1639,9 @@ class TunovaMusicPlayer(App):
         self.library.update_mini_player()
 
     def on_stop(self):
+        # Stop/shutdown only the music engine. Do NOT stop
+        # TunovaRecordingService here: it must continue recording after
+        # the activity is backgrounded or the screen is locked.
         try:
             self.audio.stop()
             self.audio.shutdown()
