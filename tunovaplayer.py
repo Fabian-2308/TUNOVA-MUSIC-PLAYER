@@ -1523,24 +1523,43 @@ class TunovaMusicPlayer(App):
         content.add_widget(buttons)
         popup.open()
 
-    def delete_song_file(self, song):
-        path = song.get("path", "")
-        if not path:
-            return
-        if self.audio.loaded and 0 <= self.current_index < len(self.songs) and self.songs[self.current_index].get("path") == path:
-            self.stop_music()
-        try:
-            if JNIUS_AVAILABLE and ANDROID_AVAILABLE:
-                Activity = autoclass("org.kivy.android.PythonActivity")
-                FileManager = autoclass("org.fabtech.tunova.TunovaFileManager")
-                result = FileManager.deleteFile(Activity.mActivity, path)
-                self.library.status.text = str(result)
-                Clock.schedule_once(lambda _dt: self.scan_music(), 1.5)
-            else:
-                os.remove(path)
-                self.scan_music()
-        except Exception as exc:
-            self.show_recording_message("Could not delete file. Android may need to approve deletion.\n" + str(exc))
+    
+def delete_song_file(self, song):
+    path = song.get("path", "")
+    if not path or not os.path.exists(path):
+        self.show_recording_message("Song file was not found.")
+        return
+
+    if (self.audio.loaded and
+            0 <= self.current_index < len(self.songs) and
+            self.songs[self.current_index].get("path") == path):
+        self.stop_music()
+
+    try:
+        if JNIUS_AVAILABLE and ANDROID_AVAILABLE:
+            Activity = autoclass("org.kivy.android.PythonActivity")
+            FileManager = autoclass(
+                "org.fabtech.tunova.TunovaFileManager"
+            )
+
+            result = FileManager.deleteFile(
+                Activity.mActivity, path
+            )
+
+            self.library.status.text = str(result)
+
+            # Android may require the user to approve deletion.
+            # Do not remove the song from the list until approval.
+        else:
+            os.remove(path)
+            self.scan_music()
+            self.show_recording_message("Song deleted successfully.")
+
+    except Exception as exc:
+        self.show_recording_message(
+            "Could not delete file:\n" + str(exc)
+        )
+
 
     def recording_elapsed_text(self):
         if not self.recording_active:
