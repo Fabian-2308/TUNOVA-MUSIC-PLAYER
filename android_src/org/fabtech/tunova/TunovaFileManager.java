@@ -2,8 +2,8 @@
 package org.fabtech.tunova;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ContentUris;
-import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -12,7 +12,6 @@ import android.provider.MediaStore;
 import android.util.Log;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Collections;
 
 public class TunovaFileManager {
@@ -33,7 +32,6 @@ public class TunovaFileManager {
                 return "File does not exist.";
             }
 
-            // Android 11 and newer: request system approval.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 
                 Uri uri = findAudioUri(activity, target);
@@ -42,26 +40,21 @@ public class TunovaFileManager {
                     return "Audio file could not be found in MediaStore.";
                 }
 
-                android.app.PendingIntent pendingIntent =
-                        MediaStore.createDeleteRequest(
-                                activity.getContentResolver(),
-                                Collections.singletonList(uri)
-                        );
-
-                activity.startIntentSenderForResult(
-                        pendingIntent.getIntentSender(),
-                        DELETE_REQUEST_CODE,
-                        null,
-                        0,
-                        0,
-                        0
+                PendingIntent request = MediaStore.createDeleteRequest(
+                        activity.getContentResolver(),
+                        Collections.singletonList(uri)
                 );
 
-                return "Android is asking you to approve deletion.";
+                activity.startIntentSenderForResult(
+                        request.getIntentSender(),
+                        DELETE_REQUEST_CODE,
+                        null, 0, 0, 0
+                );
+
+                return "Please approve deletion on your phone.";
 
             }
 
-            // Android 10: delete and request approval if required.
             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
 
                 Uri uri = findAudioUri(activity, target);
@@ -71,11 +64,8 @@ public class TunovaFileManager {
                 }
 
                 try {
-
                     int deleted = activity.getContentResolver().delete(
-                            uri,
-                            null,
-                            null
+                            uri, null, null
                     );
 
                     return deleted > 0
@@ -91,44 +81,32 @@ public class TunovaFileManager {
 
                         activity.startIntentSenderForResult(
                                 recoverable.getUserAction()
-                                        .getActionIntent()
-                                        .getIntentSender(),
+                                        .getActionIntent().getIntentSender(),
                                 DELETE_REQUEST_CODE,
-                                null,
-                                0,
-                                0,
-                                0
+                                null, 0, 0, 0
                         );
 
-                        return "Android is asking you to approve deletion.";
+                        return "Please approve deletion on your phone.";
                     }
 
                     throw e;
                 }
             }
 
-            // Older Android versions.
-            boolean deleted = target.delete();
-
-            return deleted
+            return target.delete()
                     ? "Song deleted successfully."
                     : "Could not delete the song.";
 
         } catch (Exception e) {
-
-            Log.e(TAG, "File deletion failed", e);
-
+            Log.e(TAG, "Deletion failed", e);
             return "Deletion error: " + e.getMessage();
         }
     }
 
-    private static Uri findAudioUri(
-            Activity activity,
-            File target
-    ) throws Exception {
+    public static Uri findAudioUri(Activity activity, File target)
+            throws Exception {
 
-        Uri collection =
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
 
         String[] projection = {
                 MediaStore.Audio.Media._ID,
@@ -136,24 +114,17 @@ public class TunovaFileManager {
                 MediaStore.Audio.Media.RELATIVE_PATH
         };
 
-        String targetName = target.getName();
-
-        String targetPath = target.getCanonicalPath();
-
         Cursor cursor = activity.getContentResolver().query(
                 collection,
                 projection,
                 MediaStore.Audio.Media.DISPLAY_NAME + "=?",
-                new String[]{targetName},
+                new String[]{target.getName()},
                 null
         );
 
-        if (cursor == null) {
-            return null;
-        }
+        if (cursor == null) return null;
 
         try {
-
             int idColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Audio.Media._ID
             );
@@ -171,28 +142,21 @@ public class TunovaFileManager {
                 String name = cursor.getString(nameColumn);
                 String relativePath = cursor.getString(pathColumn);
 
-                if (name == null || relativePath == null) {
-                    continue;
-                }
+                if (name == null || relativePath == null) continue;
 
                 File candidate = new File(
                         Environment.getExternalStorageDirectory(),
                         relativePath + name
                 ).getCanonicalFile();
 
-                if (candidate.getCanonicalPath().equals(targetPath)) {
-
+                if (candidate.equals(target)) {
                     long id = cursor.getLong(idColumn);
 
-                    return ContentUris.withAppendedId(
-                            collection,
-                            id
-                    );
+                    return ContentUris.withAppendedId(collection, id);
                 }
             }
 
         } finally {
-
             cursor.close();
         }
 
